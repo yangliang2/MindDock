@@ -1,3 +1,4 @@
+import AppKit
 import MindDockCore
 import SwiftUI
 
@@ -15,8 +16,68 @@ struct EdgeDockView: View {
     }
 
     var body: some View {
+        if viewModel.isDockCollapsed {
+            collapsedEdgePill
+        } else {
+            expandedDockPanel
+        }
+    }
+
+    private var collapsedEdgePill: some View {
+        HStack(spacing: 6) {
+            Button {
+                viewModel.setDockCollapsed(false)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: viewModel.snapshot.lane == .work ? "ferry.fill" : "leaf.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accentColor)
+
+                    Text("\(viewModel.snapshot.berths.count)/\(DockEngine.maxBerths)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+
+                    Text("展开")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("展开 \(viewModel.snapshot.lane.dockTitle)")
+
+            Divider()
+                .frame(height: 14)
+
+            Button(action: onOpenQuickDrop) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: 20, height: 20)
+                    .background(accentColor.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("打开快速闪投栏 (\(viewModel.quickDropShortcut.displaySymbol))")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .fixedSize()
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor).opacity(0.96))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(accentColor.opacity(0.40), lineWidth: 1)
+                )
+        )
+    }
+
+    private var expandedDockPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             headerSection
+            if let conflictHint = viewModel.activeShortcutConflictHint {
+                shortcutConflictBanner(message: conflictHint)
+            }
             berthsSection
             footerSection
         }
@@ -27,35 +88,52 @@ struct EdgeDockView: View {
                 .fill(Color(nsColor: .windowBackgroundColor).opacity(0.95))
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                 )
         )
     }
 
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
+            HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     ForEach(0..<DockEngine.maxBerths, id: \.self) { index in
                         Circle()
                             .fill(index < viewModel.snapshot.berths.count ? accentColor : Color.secondary.opacity(0.25))
-                            .frame(width: 8, height: 8)
+                            .frame(width: 7.5, height: 7.5)
                     }
                 }
 
                 Text("MindDock")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
 
-                Spacer()
+                Spacer(minLength: 2)
+
+                if viewModel.hasMobileBridgeConfigured {
+                    Button {
+                        viewModel.syncMobileBridgeInBackground(manual: true)
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("立即同步手机飞书")
+                }
 
                 Button(action: onOpenRecall) {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 2.5) {
                         Image(systemName: "sparkle.magnifyingglass")
-                            .font(.system(size: 10))
+                            .font(.system(size: 9.5))
                         Text("打捞")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
                     }
-                    .padding(.horizontal, 7)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
                 }
@@ -63,39 +141,52 @@ struct EdgeDockView: View {
                 .help("凭模糊印象从深海打捞过往事项")
 
                 Button(action: onOpenQuickDrop) {
-                    Text("+ 闪投")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 8)
+                    Text("+ 闪投 \(viewModel.quickDropShortcut.displaySymbol)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(accentColor.opacity(0.16), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("打开快速闪投栏 (⌥Space)")
+                .help("打开快速闪投栏 (\(viewModel.quickDropShortcut.displaySymbol))")
 
                 Button(action: onOpenSettings) {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.plain)
                 .help("设置与手机连接… (⌘,)")
+
+                Button {
+                    viewModel.setDockCollapsed(true)
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+                .help("收起为侧边胶囊")
 
                 Button(action: onHideDock) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.plain)
-                .help("隐藏边缘停靠台 (⌥⇧Space)")
+                .help("隐藏边缘停靠台 (\(viewModel.toggleDockShortcut.displaySymbol))")
             }
 
             HStack(spacing: 6) {
                 ForEach(Lane.allCases, id: \.self) { lane in
                     let isSelected = viewModel.snapshot.lane == lane
                     Button {
-                        viewModel.shift(to: lane)
+                        viewModel.selectLaneAtDesk(lane)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: lane == .work ? "desktopcomputer" : "figure.walk")
@@ -111,54 +202,267 @@ struct EdgeDockView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .help("在桌面本地查看\(lane.dockTitle)（不触发手机锁屏推送）")
                 }
             }
         }
+    }
+
+    private func shortcutConflictBanner(message: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .padding(.top, 1)
+                Text(message)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
+                Button {
+                    viewModel.isShortcutConflictBannerDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("忽略此提示")
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.switchQuickDropShortcut(.optionD)
+                } label: {
+                    Text("一键改用 ⌥D")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.switchQuickDropShortcut(.ctrlOptionSpace)
+                } label: {
+                    Text("改用 ⌃⌥Space")
+                        .font(.system(size: 10, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.orange.opacity(0.09))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+                )
+        )
     }
 
     private var berthsSection: some View {
         VStack(spacing: 8) {
             ForEach(0..<DockEngine.maxBerths, id: \.self) { index in
                 if index < viewModel.snapshot.berths.count {
+                    let item = viewModel.snapshot.berths[index]
                     BerthSlotView(
-                        item: viewModel.snapshot.berths[index],
+                        item: item,
                         slotNumber: index + 1,
                         accentColor: accentColor,
-                        onResolve: { viewModel.resolve(id: viewModel.snapshot.berths[index].id) },
-                        onFlipLane: { viewModel.flipLane(id: viewModel.snapshot.berths[index].id) },
-                        onSinkDeep: { viewModel.sinkToDeep(id: viewModel.snapshot.berths[index].id) }
+                        onResolve: { viewModel.resolve(id: item.id) },
+                        onFlipLane: { viewModel.flipLane(id: item.id) },
+                        onSinkDeep: { viewModel.sinkToDeep(id: item.id) }
                     )
                 } else {
-                    EmptyBerthSlot(slotNumber: index + 1)
+                    EmptyBerthSlot(
+                        slotNumber: index + 1,
+                        accentColor: accentColor,
+                        onOpenQuickDrop: onOpenQuickDrop
+                    )
                 }
             }
         }
     }
 
     private var footerSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text("候补 \(viewModel.snapshot.queuedCount) 项")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    if viewModel.snapshot.queuedCount > 0 {
+                        viewModel.isQueueExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("候补 \(viewModel.snapshot.queuedCount) 项")
+                        if viewModel.snapshot.queuedCount > 0 {
+                            Image(systemName: viewModel.isQueueExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(viewModel.snapshot.queuedCount > 0 ? Color.primary.opacity(0.8) : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(viewModel.snapshot.queuedCount > 0 ? "点击展开或收起候补队列" : "当前无候补事项")
+
                 Text("·")
-                Text("\(viewModel.snapshot.lane.opposite.displayTitle)后台 \(viewModel.snapshot.offstageCount) 项")
+                    .foregroundStyle(.tertiary)
+
+                Button {
+                    viewModel.selectLaneAtDesk(viewModel.snapshot.lane.opposite)
+                } label: {
+                    Text("\(viewModel.snapshot.lane.opposite.displayTitle)后台 \(viewModel.snapshot.offstageCount) 项")
+                        .underline(viewModel.snapshot.offstageCount > 0)
+                }
+                .buttonStyle(.plain)
+                .help("切换到\(viewModel.snapshot.lane.opposite.dockTitle)")
+
                 Spacer()
+
                 Button(action: onOpenRecall) {
                     Text("深海 \(viewModel.snapshot.deepCount) ↗")
                         .underline()
                 }
                 .buttonStyle(.plain)
+                .help("打开深海打捞")
             }
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
 
+            if viewModel.isQueueExpanded && !viewModel.queuedItems.isEmpty {
+                QueuedItemsSection(
+                    items: viewModel.queuedItems,
+                    accentColor: accentColor,
+                    onPromote: { id in viewModel.promoteQueuedItem(id: id) },
+                    onResolve: { id in viewModel.resolve(id: id) }
+                )
+            }
+
             if let banner = viewModel.statusBanner {
-                Text(banner)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(accentColor)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(banner)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(accentColor)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 2)
+
+                    if viewModel.canUndoLastAction {
+                        Button {
+                            viewModel.undoLastAction()
+                        } label: {
+                            Text("撤销")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(accentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(accentColor.opacity(0.16), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("撤销刚才的办结/沉底，恢复原泊位")
+                    }
+
+                    Button {
+                        viewModel.dismissStatusBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭提示")
+                }
+                .padding(.top, 1)
             }
         }
         .padding(.top, 2)
+    }
+}
+
+private struct QueuedItemsSection: View {
+    let items: [DockItem]
+    let accentColor: Color
+    let onPromote: (String) -> Void
+    let onResolve: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("候补队列（先进先出，可提前调入泊位）：")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(items) { item in
+                        QueuedSlotItemView(
+                            item: item,
+                            accentColor: accentColor,
+                            onPromote: { onPromote(item.id) },
+                            onResolve: { onResolve(item.id) }
+                        )
+                    }
+                }
+            }
+            .frame(maxHeight: 140)
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                )
+        )
+    }
+}
+
+private struct QueuedSlotItemView: View {
+    let item: DockItem
+    let accentColor: Color
+    let onPromote: () -> Void
+    let onResolve: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text(item.raw)
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(item.raw)
+
+            Button(action: onPromote) {
+                Text("↑ 提前上台")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("调入当前停靠台泊位（若已满则与泊位 #3 互换）")
+
+            Button(action: onResolve) {
+                Text("✓ 办结")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("直接办结沉入深海")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -170,50 +474,137 @@ private struct BerthSlotView: View {
     let onFlipLane: () -> Void
     let onSinkDeep: () -> Void
 
+    @State private var isExpanded: Bool = false
+    @State private var didCopyRecently: Bool = false
+
+    private var hasLongOrMultilineContent: Bool {
+        if item.raw.count > 44 || item.raw.contains("\n") {
+            return true
+        }
+        if let prep = item.prep, item.prepState == .ready {
+            if prep.count > 52 || prep.contains("\n") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func copyBerthText() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let contentToCopy: String
+        if item.prepState == .ready, let prep = item.prep, !prep.isEmpty {
+            contentToCopy = "\(item.raw)\n\(prep)"
+        } else {
+            contentToCopy = item.raw
+        }
+        pb.setString(contentToCopy, forType: .string)
+        didCopyRecently = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            didCopyRecently = false
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(item.raw)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .help(item.raw)
-
-            if item.prepState == .ready, let prep = item.prep, !prep.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9))
-                        Text("AI 备料")
-                            .font(.system(size: 9.5, weight: .semibold))
-                    }
-                    .foregroundStyle(accentColor)
-
-                    Text(prep)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                if isExpanded {
+                    Text(item.raw)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                } else {
+                    Text(item.raw)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(item.raw)
                 }
-                .padding(6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-            } else if item.prepState == .pending {
-                HStack(spacing: 5) {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 10))
-                    Text("正在后台备料…")
-                        .font(.system(size: 10.5))
+
+                if item.prepState == .ready, let prep = item.prep, !prep.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9))
+                            Text("AI 备料")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Spacer()
+                            if hasLongOrMultilineContent || isExpanded {
+                                Text(isExpanded ? "收起 ▴" : "展开全文 ▾")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .foregroundStyle(accentColor)
+
+                        if isExpanded {
+                            Text(prep)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        } else {
+                            Text(prep)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                } else if item.prepState == .pending {
+                    HStack(spacing: 5) {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 10))
+                        Text("正在后台备料…")
+                            .font(.system(size: 10.5))
+                        Spacer()
+                        if hasLongOrMultilineContent || isExpanded {
+                            Text(isExpanded ? "收起 ▴" : "展开全文 ▾")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.tertiary)
+                } else if hasLongOrMultilineContent || isExpanded {
+                    HStack {
+                        Spacer()
+                        Text(isExpanded ? "收起 ▴" : "展开全文 ▾")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                isExpanded.toggle()
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text("泊位 #\(slotNumber)")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
 
-                Spacer()
+                Button(action: copyBerthText) {
+                    HStack(spacing: 2) {
+                        Image(systemName: didCopyRecently ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9))
+                        Text(didCopyRecently ? "已拷贝" : "拷贝")
+                            .font(.system(size: 9.5))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .help("拷贝泊位原文与备料内容")
+
+                Spacer(minLength: 2)
 
                 Button(action: onFlipLane) {
                     Text("⇄ 切到\(item.lane.opposite.displayTitle)")
@@ -262,22 +653,45 @@ private struct BerthSlotView: View {
 
 private struct EmptyBerthSlot: View {
     let slotNumber: Int
+    let accentColor: Color
+    let onOpenQuickDrop: () -> Void
+
+    @State private var isHovering: Bool = false
 
     var body: some View {
-        HStack {
-            Text("泊位 #\(slotNumber) · 台面留白")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.tertiary)
-            Spacer()
+        Button(action: onOpenQuickDrop) {
+            HStack {
+                Text(isHovering
+                     ? "泊位 #\(slotNumber) · 台面留白（点击 + 闪投）"
+                     : "泊位 #\(slotNumber) · 台面留白")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isHovering ? Color.secondary : Color(nsColor: .tertiaryLabelColor))
+                Spacer()
+                if isHovering {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(accentColor)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isHovering ? accentColor.opacity(0.05) : Color.clear)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                            .foregroundStyle(isHovering ? accentColor.opacity(0.45) : Color.secondary.opacity(0.22))
+                    )
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                .foregroundStyle(Color.secondary.opacity(0.22))
-        )
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help("点击打开闪投栏")
     }
 }
 
@@ -384,32 +798,23 @@ struct QuickDropBarView: View {
 
     private var dropInputSection: some View {
         HStack(spacing: 8) {
-            Image(systemName: isRecording ? "stop.circle.fill" : "mic.circle.fill")
-                .font(.system(size: 21))
-                .foregroundStyle(isRecording ? Color.red : Color.cyan)
-                .contentShape(Circle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            viewModel.beginVoiceMicPress()
-                        }
-                        .onEnded { _ in
-                            viewModel.endVoiceMicPress()
-                        }
-                )
-                .accessibilityElement()
-                .accessibilityLabel(isRecording ? "停止语音录制" : "语音闪投")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                    viewModel.toggleVoiceCapture()
-                }
-                .help(isRecording
-                      ? "松开或点击结束录音，立即释放麦克风"
-                      : "点击切换录音，或按住直接说话闪投（平时零麦克风占用）")
+            Button {
+                viewModel.toggleVoiceCapture()
+            } label: {
+                Image(systemName: isRecording ? "stop.circle.fill" : "mic.circle.fill")
+                    .font(.system(size: 21))
+                    .foregroundStyle(isRecording ? Color.red : Color.cyan)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("m", modifiers: [.command])
+            .accessibilityLabel(isRecording ? "停止语音录制" : "语音闪投")
+            .help("点击开始/结束语音闪投 (⌘M)")
 
             speechLocaleSelector
 
-            TextField("随手闪投一个念头，或点击/按住左侧麦克风直接说…", text: $viewModel.draftText)
+            TextField("随手闪投一个念头，或按 ⌘M / 点击麦克风直接说…", text: $viewModel.draftText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16, weight: .regular))
                 .focused($isInputFocused)
@@ -483,7 +888,7 @@ struct QuickDropBarView: View {
 
             Spacer()
 
-            Text("🎤 点击或长按说话 · ↵ 闪投 · ⇥ 切换分道")
+            Text("🎤 点击或 ⌘M 说话 · ↵ 闪投 · ⇥ 切换分道")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
         }
@@ -518,15 +923,28 @@ struct QuickDropBarView: View {
     }
 
     private var recallResultsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let isQueryBlank = viewModel.recallQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
             if viewModel.recallResults.isEmpty {
-                Text(viewModel.isRecalling
-                     ? "正在按语境关联度从深海打捞…"
-                     : "暂无匹配的深海记录，输入模糊印象按 ↵ 即可打捞。")
+                let emptyLabel: String = {
+                    if viewModel.isRecalling {
+                        return "正在按语境关联度从深海打捞…"
+                    }
+                    if viewModel.snapshot.deepCount == 0 {
+                        return "深海暂无历史记录 — 办结或沉底的事项会自动保存在这里。"
+                    }
+                    return "暂无匹配的深海记录，输入模糊印象按 ↵ 即可打捞。"
+                }()
+                Text(emptyLabel)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
             } else {
+                if isQueryBlank {
+                    Text("最近沉入深海（可直接捞回，或输入模糊印象搜索）：")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(viewModel.recallResults) { item in

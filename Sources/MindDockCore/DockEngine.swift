@@ -594,6 +594,77 @@ public final class DockEngine: @unchecked Sendable {
     }
 
     @discardableResult
+    public func undoResolve(_ result: ResolveResult) throws -> DockItem {
+        try undoSink(
+            sunkItemId: result.sunkItem.id,
+            demotePromotedItemId: result.promotedItem?.id
+        )
+    }
+
+    @discardableResult
+    public func undoSink(sunkItemId: String, demotePromotedItemId: String? = nil) throws -> DockItem {
+        var callback: (@Sendable () -> Void)?
+        let restored: DockItem = try {
+            lock.lock()
+            defer { lock.unlock() }
+
+            let result = try inTransaction { () -> DockItem in
+                guard let sunkItem = try fetchItemUnlocked(id: sunkItemId) else {
+                    throw DockError.itemNotFound(sunkItemId)
+                }
+                if sunkItem.status != .deep {
+                    return sunkItem
+                }
+
+                let now = Date()
+                if let promotedId = demotePromotedItemId,
+                   promotedId != sunkItemId,
+                   let promoted = try fetchItemUnlocked(id: promotedId),
+                   promoted.status == .docked,
+                   promoted.lane == sunkItem.lane {
+                    let frontOrderSeq = try frontQueueOrderSeqUnlocked(in: promoted.lane)
+                    try updateItemUnlocked(
+                        id: promoted.id,
+                        lane: promoted.lane,
+                        status: .queued,
+                        orderSeq: frontOrderSeq,
+                        updatedAt: now
+                    )
+                }
+
+                let dockedCount = try countItems(lane: sunkItem.lane, status: .docked)
+                if dockedCount < Self.maxBerths {
+                    try updateItemUnlocked(
+                        id: sunkItem.id,
+                        lane: sunkItem.lane,
+                        status: .docked,
+                        orderSeq: nil,
+                        updatedAt: now
+                    )
+                } else {
+                    let placement = try allocateLanePlacementUnlocked(in: sunkItem.lane)
+                    try updateItemUnlocked(
+                        id: sunkItem.id,
+                        lane: sunkItem.lane,
+                        status: placement.status,
+                        orderSeq: placement.orderSeq,
+                        updatedAt: now
+                    )
+                }
+
+                guard let updated = try fetchItemUnlocked(id: sunkItem.id) else {
+                    throw DockError.itemNotFound(sunkItem.id)
+                }
+                return updated
+            }
+            callback = dockChangedCallback
+            return result
+        }()
+        callback?()
+        return restored
+    }
+
+    @discardableResult
     public func reclassify(id: String, to target: ReclassifyTarget) throws -> DockItem {
         lock.lock()
         defer { lock.unlock() }
@@ -628,6 +699,76 @@ public final class DockEngine: @unchecked Sendable {
                 )
             }
         }
+    }
+
+    public func queuedItems(lane: Lane? = nil) throws -> [DockItem] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let targetLane = lane ?? currentActiveLane
+        return try queryItems(
+            sql: "SELECT id, raw, lane, status, prep, prep_state, created_at, updated_at FROM dock_items WHERE status = 'queued' AND lane = ?1 ORDER BY order_seq ASC, seq ASC;",
+            binds: { stmt in
+                self.bindText(stmt, index: 1, value: targetLane.rawValue)
+            }
+        )
+    }
+
+    @discardableResult
+    public func promoteQueuedItem(id: String) throws -> DockItem {
+        var callback: (@Sendable () -> Void)?
+        let promoted: DockItem = try {
+            lock.lock()
+            defer { lock.unlock() }
+
+            let result = try inTransaction { () -> DockItem in
+                guard let current = try fetchItemUnlocked(id: id) else {
+                    throw DockError.itemNotFound(id)
+                }
+                if current.status == .docked {
+                    return current
+                }
+
+                let now = Date()
+                let dockedInLane = try queryItems(
+                    sql: "SELECT id, raw, lane, status, prep, prep_state, created_at, updated_at FROM dock_items WHERE lane = ?1 AND status = 'docked' ORDER BY order_seq ASC, seq ASC;",
+                    binds: { stmt in
+                        self.bindText(stmt, index: 1, value: current.lane.rawValue)
+                    }
+                )
+
+                if dockedInLane.count >= Self.maxBerths {
+                    for berthToDemote in dockedInLane[(Self.maxBerths - 1)...].reversed() {
+                        let frontSeq = try frontQueueOrderSeqUnlocked(in: berthToDemote.lane)
+                        try updateItemUnlocked(
+                            id: berthToDemote.id,
+                            lane: berthToDemote.lane,
+                            status: .queued,
+                            orderSeq: frontSeq,
+                            updatedAt: now
+                        )
+                    }
+                }
+
+                let nextSeq = try nextOrderSeqUnlocked()
+                try updateItemUnlocked(
+                    id: current.id,
+                    lane: current.lane,
+                    status: .docked,
+                    orderSeq: nextSeq,
+                    updatedAt: now
+                )
+
+                guard let updated = try fetchItemUnlocked(id: current.id) else {
+                    throw DockError.itemNotFound(current.id)
+                }
+                return updated
+            }
+            callback = dockChangedCallback
+            return result
+        }()
+        callback?()
+        return promoted
     }
 
     public func deepItems(lane: Lane? = nil) throws -> [DockItem] {
@@ -811,6 +952,16 @@ public final class DockEngine: @unchecked Sendable {
 
     private func nextOrderSeqUnlocked() throws -> Int64 {
         try withStatement("SELECT COALESCE(MAX(order_seq), 0) + 1 FROM dock_items;") { stmt in
+            guard sqlite3_step(stmt) == SQLITE_ROW else {
+                throw lastSQLiteError()
+            }
+            return sqlite3_column_int64(stmt, 0)
+        }
+    }
+
+    private func frontQueueOrderSeqUnlocked(in lane: Lane) throws -> Int64 {
+        try withStatement("SELECT COALESCE(MIN(order_seq), 1) - 1 FROM dock_items WHERE lane = ?1 AND status = 'queued';") { stmt in
+            bindText(stmt, index: 1, value: lane.rawValue)
             guard sqlite3_step(stmt) == SQLITE_ROW else {
                 throw lastSQLiteError()
             }

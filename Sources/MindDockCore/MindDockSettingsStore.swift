@@ -86,6 +86,8 @@ public struct MindDockSettings: Codable, Sendable, Equatable, CustomStringConver
     public var feishuReceiveIdType: String
     public var feishuBaseURL: String
     public var onboardingCompleted: Bool
+    public var quickDropShortcut: QuickDropShortcutPreset
+    public var toggleDockShortcut: ToggleDockShortcutPreset
 
     public init(
         llmBaseURL: String = "https://api.deepseek.com/v1",
@@ -101,7 +103,9 @@ public struct MindDockSettings: Codable, Sendable, Equatable, CustomStringConver
         feishuOpenId: String = "",
         feishuReceiveIdType: String = "chat_id",
         feishuBaseURL: String = "https://open.feishu.cn",
-        onboardingCompleted: Bool = false
+        onboardingCompleted: Bool = false,
+        quickDropShortcut: QuickDropShortcutPreset = .optionSpace,
+        toggleDockShortcut: ToggleDockShortcutPreset = .optionShiftSpace
     ) {
         self.llmBaseURL = llmBaseURL
         self.llmAPIKey = llmAPIKey
@@ -117,6 +121,8 @@ public struct MindDockSettings: Codable, Sendable, Equatable, CustomStringConver
         self.feishuReceiveIdType = feishuReceiveIdType
         self.feishuBaseURL = feishuBaseURL
         self.onboardingCompleted = onboardingCompleted
+        self.quickDropShortcut = quickDropShortcut
+        self.toggleDockShortcut = toggleDockShortcut
     }
 
     enum CodingKeys: String, CodingKey {
@@ -134,6 +140,8 @@ public struct MindDockSettings: Codable, Sendable, Equatable, CustomStringConver
         case feishuReceiveIdType
         case feishuBaseURL
         case onboardingCompleted
+        case quickDropShortcut
+        case toggleDockShortcut
     }
 
     public init(from decoder: Decoder) throws {
@@ -152,6 +160,8 @@ public struct MindDockSettings: Codable, Sendable, Equatable, CustomStringConver
         self.feishuReceiveIdType = try c.decodeIfPresent(String.self, forKey: .feishuReceiveIdType) ?? "chat_id"
         self.feishuBaseURL = try c.decodeIfPresent(String.self, forKey: .feishuBaseURL) ?? "https://open.feishu.cn"
         self.onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
+        self.quickDropShortcut = try c.decodeIfPresent(QuickDropShortcutPreset.self, forKey: .quickDropShortcut) ?? .optionSpace
+        self.toggleDockShortcut = try c.decodeIfPresent(ToggleDockShortcutPreset.self, forKey: .toggleDockShortcut) ?? .optionShiftSpace
     }
 
     public var shouldAutoPresentOnboarding: Bool {
@@ -379,6 +389,8 @@ public final class MindDockSettingsStore: @unchecked Sendable {
                 defaults.set(settings.feishuReceiveIdType, forKey: "minddock.feishu.receiveIdType")
                 defaults.set(settings.feishuBaseURL, forKey: "minddock.feishu.baseURL")
                 defaults.set(settings.onboardingCompleted, forKey: "minddock.onboarding.completed")
+                defaults.set(settings.quickDropShortcut.rawValue, forKey: "minddock.shortcut.quickDrop")
+                defaults.set(settings.toggleDockShortcut.rawValue, forKey: "minddock.shortcut.toggleDock")
 
                 // Never leave plaintext secrets in UserDefaults plists.
                 defaults.removeObject(forKey: "minddock.llm.apiKey")
@@ -405,7 +417,9 @@ public final class MindDockSettingsStore: @unchecked Sendable {
         "MINDDOCK_FEISHU_OPEN_ID",
         "MINDDOCK_FEISHU_RECEIVE_ID_TYPE",
         "MINDDOCK_FEISHU_BASE_URL",
-        "MINDDOCK_ONBOARDING_COMPLETED"
+        "MINDDOCK_ONBOARDING_COMPLETED",
+        "MINDDOCK_QUICK_DROP_SHORTCUT",
+        "MINDDOCK_TOGGLE_DOCK_SHORTCUT"
     ]
 
     private func settingsFromDefaults() -> MindDockSettings {
@@ -454,6 +468,14 @@ public final class MindDockSettingsStore: @unchecked Sendable {
         if defaults.object(forKey: "minddock.onboarding.completed") != nil {
             s.onboardingCompleted = defaults.bool(forKey: "minddock.onboarding.completed")
         }
+        if let v = MindDockSettings.nonEmptyOrNil(defaults.string(forKey: "minddock.shortcut.quickDrop")),
+           let preset = QuickDropShortcutPreset(rawValue: v) {
+            s.quickDropShortcut = preset
+        }
+        if let v = MindDockSettings.nonEmptyOrNil(defaults.string(forKey: "minddock.shortcut.toggleDock")),
+           let preset = ToggleDockShortcutPreset(rawValue: v) {
+            s.toggleDockShortcut = preset
+        }
         return s
     }
 
@@ -501,6 +523,14 @@ public final class MindDockSettingsStore: @unchecked Sendable {
         if let v = Self.firstNonEmpty(env["MINDDOCK_ONBOARDING_COMPLETED"]) {
             let normalized = v.lowercased()
             settings.onboardingCompleted = (normalized == "1" || normalized == "true" || normalized == "yes")
+        }
+        if let v = Self.firstNonEmpty(env["MINDDOCK_QUICK_DROP_SHORTCUT"]),
+           let preset = QuickDropShortcutPreset(rawValue: v) {
+            settings.quickDropShortcut = preset
+        }
+        if let v = Self.firstNonEmpty(env["MINDDOCK_TOGGLE_DOCK_SHORTCUT"]),
+           let preset = ToggleDockShortcutPreset(rawValue: v) {
+            settings.toggleDockShortcut = preset
         }
     }
 
@@ -593,7 +623,9 @@ public final class MindDockSettingsStore: @unchecked Sendable {
             ("MINDDOCK_FEISHU_OPEN_ID", settings.feishuOpenId),
             ("MINDDOCK_FEISHU_RECEIVE_ID_TYPE", settings.feishuReceiveIdType),
             ("MINDDOCK_FEISHU_BASE_URL", settings.feishuBaseURL),
-            ("MINDDOCK_ONBOARDING_COMPLETED", settings.onboardingCompleted ? "1" : "0")
+            ("MINDDOCK_ONBOARDING_COMPLETED", settings.onboardingCompleted ? "1" : "0"),
+            ("MINDDOCK_QUICK_DROP_SHORTCUT", settings.quickDropShortcut.rawValue),
+            ("MINDDOCK_TOGGLE_DOCK_SHORTCUT", settings.toggleDockShortcut.rawValue)
         ]
 
         var outLines = preservedLines

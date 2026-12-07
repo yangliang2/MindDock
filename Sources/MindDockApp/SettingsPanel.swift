@@ -84,7 +84,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var showAdvancedManualChatId: Bool = false
     @Published var revealLLMKey: Bool = false
     @Published var revealFeishuSecret: Bool = false
-    @Published var revealWebhookURL: Bool = false
+    @Published var revealWebhookURL: Bool = true
 
     @Published var onboardingStep: Int = 1
     @Published var step1FailedOnce: Bool = false
@@ -130,6 +130,42 @@ final class SettingsViewModel: ObservableObject {
 
     var isFeishuAppBound: Bool {
         draft.mobileBridgeConfig?.hasAppBotCredentials == true
+    }
+
+    var shortcutConflictHint: String? {
+        guard draft.quickDropShortcut == .optionSpace else { return nil }
+        return dockViewModel?.hotKeyReport.conflictHintMessage
+    }
+
+    func selectQuickDropShortcut(_ preset: QuickDropShortcutPreset) {
+        draft.quickDropShortcut = preset
+        if preset == .optionD && draft.toggleDockShortcut == .optionShiftSpace {
+            draft.toggleDockShortcut = .optionShiftD
+        } else if preset == .ctrlOptionSpace && draft.toggleDockShortcut == .optionShiftSpace {
+            draft.toggleDockShortcut = .ctrlOptionShiftSpace
+        }
+        _ = saveAndApply(silent: true)
+        feedbackKind = .success
+        feedbackMessage = "✓ 全局闪投快捷键已切换为 \(preset.displaySymbol)（立即生效）。"
+    }
+
+    func selectToggleDockShortcut(_ preset: ToggleDockShortcutPreset) {
+        draft.toggleDockShortcut = preset
+        _ = saveAndApply(silent: true)
+        feedbackKind = .success
+        feedbackMessage = "✓ 停靠台显隐快捷键已切换为 \(preset.displaySymbol)（立即生效）。"
+    }
+
+    func pasteSanitizedClipboard(fieldName: String, apply: (String) -> Void) {
+        let raw = NSPasteboard.general.string(forType: .string)
+        guard let cleaned = SecretInputSanitizer.sanitizePastedSecret(raw) else {
+            feedbackKind = .error
+            feedbackMessage = "剪贴板为空，请先复制 \(fieldName) 再点击粘贴。"
+            return
+        }
+        apply(cleaned)
+        feedbackKind = .success
+        feedbackMessage = "✓ 已粘贴 \(fieldName)（已自动去除首尾空格与换行）。"
     }
 
     func prepareForOnboardingOpen() {
@@ -199,14 +235,14 @@ final class SettingsViewModel: ObservableObject {
         stopFeishuQRPolling()
         draft.onboardingCompleted = true
         _ = saveAndApply(silent: true)
-        dockViewModel?.statusBanner = "已开启本地模式 · 按 ⌥Space 随时闪投想法"
+        dockViewModel?.statusBanner = "已开启本地模式 · 按 \(draft.quickDropShortcut.displaySymbol) 随时闪投想法"
     }
 
     func completeOnboarding() {
         stopFeishuQRPolling()
         draft.onboardingCompleted = true
         _ = saveAndApply(silent: true)
-        dockViewModel?.statusBanner = "🎉 配置已完成 · 按 ⌥Space 随时闪投"
+        dockViewModel?.statusBanner = "🎉 配置已完成 · 按 \(draft.quickDropShortcut.displaySymbol) 随时闪投"
     }
 
     func advanceToStep2WithoutVerification() {
@@ -428,6 +464,231 @@ final class SettingsViewModel: ObservableObject {
 
 // MARK: - Shared Clean Chinese Sections (Used by both Onboarding Wizard & Settings)
 
+private struct MaskedSecretInputView: View {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var isRevealed: Bool
+    let onPaste: () -> Void
+
+    private var hasNonEmptySecret: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if !hasNonEmptySecret || isRevealed {
+                TextField(placeholder, text: $text)
+                    .textFieldStyle(.roundedBorder)
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text(SecretInputSanitizer.maskedPreview(text))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("修改") {
+                        isRevealed = true
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                        )
+                )
+            }
+
+            if hasNonEmptySecret {
+                Button {
+                    isRevealed.toggle()
+                } label: {
+                    Image(systemName: isRevealed ? "eye.slash" : "eye")
+                        .frame(width: 22)
+                }
+                .buttonStyle(.borderless)
+                .help(isRevealed ? "隐藏内容" : "显示明文")
+            }
+
+            Button(action: onPaste) {
+                Text("📋 粘贴")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .controlSize(.small)
+            .help("从剪贴板一键粘贴并自动去除多余空格/换行")
+        }
+    }
+}
+
+struct GlobalShortcutSetupSectionView: View {
+    @ObservedObject var viewModel: SettingsViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("呼出闪投栏")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 82, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    ForEach(QuickDropShortcutPreset.allCases, id: \.self) { preset in
+                        let selected = viewModel.draft.quickDropShortcut == preset
+                        Button {
+                            viewModel.selectQuickDropShortcut(preset)
+                        } label: {
+                            Text(preset.pickerTitle)
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(
+                                                    selected ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.10),
+                                                    lineWidth: selected ? 1.5 : 1
+                                                )
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text("显隐停靠台")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 82, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    ForEach(ToggleDockShortcutPreset.allCases, id: \.self) { preset in
+                        let selected = viewModel.draft.toggleDockShortcut == preset
+                        Button {
+                            viewModel.selectToggleDockShortcut(preset)
+                        } label: {
+                            Text(preset.pickerTitle)
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(
+                                                    selected ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.10),
+                                                    lineWidth: selected ? 1.5 : 1
+                                                )
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let conflictHint = viewModel.shortcutConflictHint {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text("\(conflictHint) →")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Button("一键改用 ⌥D") {
+                        viewModel.selectQuickDropShortcut(.optionD)
+                    }
+                    .controlSize(.small)
+                    Button("改用 ⌃⌥Space") {
+                        viewModel.selectQuickDropShortcut(.ctrlOptionSpace)
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                )
+        )
+    }
+}
+
+struct OnboardingShortcutStripView: View {
+    @ObservedObject var viewModel: SettingsViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "keyboard")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text("全局呼出闪投快捷键：")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                ForEach(QuickDropShortcutPreset.allCases, id: \.self) { preset in
+                    let selected = viewModel.draft.quickDropShortcut == preset
+                    Button {
+                        viewModel.selectQuickDropShortcut(preset)
+                    } label: {
+                        Text(preset.displaySymbol)
+                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule()
+                                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+            }
+
+            if let conflictHint = viewModel.shortcutConflictHint {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                    Text("\(conflictHint)，建议一键点选上方 ⌥D 或 ⌃⌥Space")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.03))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+        )
+    }
+}
+
 struct LLMSetupSectionView: View {
     @ObservedObject var viewModel: SettingsViewModel
     let showStandaloneTestButton: Bool
@@ -496,21 +757,16 @@ struct LLMSetupSectionView: View {
                 Text("API Key（只需填这 1 个框）")
                     .font(.system(size: 12, weight: .medium))
                 HStack(spacing: 6) {
-                    if viewModel.revealLLMKey {
-                        TextField("粘贴 sk-... 密钥（留空也可先离线使用）", text: $viewModel.draft.llmAPIKey)
-                            .textFieldStyle(.roundedBorder)
-                    } else {
-                        SecureField("粘贴 sk-... 密钥（留空也可先离线使用）", text: $viewModel.draft.llmAPIKey)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    Button {
-                        viewModel.revealLLMKey.toggle()
-                    } label: {
-                        Image(systemName: viewModel.revealLLMKey ? "eye.slash" : "eye")
-                            .frame(width: 24)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(viewModel.revealLLMKey ? "隐藏密钥" : "显示密钥")
+                    MaskedSecretInputView(
+                        placeholder: "粘贴 sk-... 密钥（留空也可先离线使用）",
+                        text: $viewModel.draft.llmAPIKey,
+                        isRevealed: $viewModel.revealLLMKey,
+                        onPaste: {
+                            viewModel.pasteSanitizedClipboard(fieldName: "API Key") { pasted in
+                                viewModel.draft.llmAPIKey = pasted
+                            }
+                        }
+                    )
 
                     if showStandaloneTestButton {
                         Button {
@@ -823,23 +1079,16 @@ private struct FeishuWebhookSetupPanelView: View {
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 6) {
-                if viewModel.revealWebhookURL {
-                    TextField("https://open.feishu.cn/open-apis/bot/v2/hook/...", text: $viewModel.draft.feishuWebhookURL)
-                        .textFieldStyle(.roundedBorder)
-                } else {
-                    SecureField("粘贴飞书群机器人 Webhook 地址（https://open.feishu.cn/open-apis/bot/v2/hook/...）", text: $viewModel.draft.feishuWebhookURL)
-                        .textFieldStyle(.roundedBorder)
+            MaskedSecretInputView(
+                placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...",
+                text: $viewModel.draft.feishuWebhookURL,
+                isRevealed: $viewModel.revealWebhookURL,
+                onPaste: {
+                    viewModel.pasteSanitizedClipboard(fieldName: "飞书 Webhook 链接") { pasted in
+                        viewModel.draft.feishuWebhookURL = pasted
+                    }
                 }
-                Button {
-                    viewModel.revealWebhookURL.toggle()
-                } label: {
-                    Image(systemName: viewModel.revealWebhookURL ? "eye.slash" : "eye")
-                        .frame(width: 24)
-                }
-                .buttonStyle(.borderless)
-                .help(viewModel.revealWebhookURL ? "隐藏链接" : "显示链接")
-            }
+            )
 
             HStack {
                 Button {
@@ -884,28 +1133,32 @@ private struct FeishuManualSetupPanelView: View {
             }
 
             manualField("App ID") {
-                TextField("cli_...", text: $viewModel.draft.feishuAppId)
-                    .textFieldStyle(.roundedBorder)
+                HStack(spacing: 6) {
+                    TextField("cli_...", text: $viewModel.draft.feishuAppId)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        viewModel.pasteSanitizedClipboard(fieldName: "App ID") { pasted in
+                            viewModel.draft.feishuAppId = pasted
+                        }
+                    } label: {
+                        Text("📋 粘贴")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .controlSize(.small)
+                }
             }
 
             manualField("App Secret") {
-                HStack(spacing: 6) {
-                    if viewModel.revealFeishuSecret {
-                        TextField("飞书应用 App Secret", text: $viewModel.draft.feishuAppSecret)
-                            .textFieldStyle(.roundedBorder)
-                    } else {
-                        SecureField("飞书应用 App Secret", text: $viewModel.draft.feishuAppSecret)
-                            .textFieldStyle(.roundedBorder)
+                MaskedSecretInputView(
+                    placeholder: "飞书应用 App Secret",
+                    text: $viewModel.draft.feishuAppSecret,
+                    isRevealed: $viewModel.revealFeishuSecret,
+                    onPaste: {
+                        viewModel.pasteSanitizedClipboard(fieldName: "App Secret") { pasted in
+                            viewModel.draft.feishuAppSecret = pasted
+                        }
                     }
-                    Button {
-                        viewModel.revealFeishuSecret.toggle()
-                    } label: {
-                        Image(systemName: viewModel.revealFeishuSecret ? "eye.slash" : "eye")
-                            .frame(width: 24)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(viewModel.revealFeishuSecret ? "隐藏密钥" : "显示密钥")
-                }
+                )
             }
 
             DisclosureGroup(
@@ -1010,9 +1263,11 @@ struct OnboardingWizardView: View {
                     if viewModel.onboardingStep == 1 {
                         step1Description
                         LLMSetupSectionView(viewModel: viewModel, showStandaloneTestButton: false)
+                        OnboardingShortcutStripView(viewModel: viewModel)
                     } else {
                         step2Description
                         MobileSetupSectionView(viewModel: viewModel)
+                        OnboardingShortcutStripView(viewModel: viewModel)
                     }
                 }
                 .padding(.trailing, 2)
@@ -1155,6 +1410,12 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("⌨️ 全局呼出快捷键（免辅助功能权限）", systemImage: "keyboard")
+                            .font(.system(size: 13, weight: .semibold))
+                        GlobalShortcutSetupSectionView(viewModel: viewModel)
+                    }
+
                     VStack(alignment: .leading, spacing: 6) {
                         Label("AI 备料与打捞大脑", systemImage: "sparkles")
                             .font(.system(size: 13, weight: .semibold))

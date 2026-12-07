@@ -211,6 +211,7 @@ public final class VoiceCaptureController: ObservableObject {
     public static let defaultHoldToSpeakThreshold: TimeInterval = 0.35
 
     @Published public private(set) var isRecording: Bool = false
+    @Published public private(set) var isAwaitingPermissionOrStarting: Bool = false
     @Published public private(set) var voiceStatusMessage: String?
     @Published public var speechLocale: SpeechLocale
 
@@ -304,6 +305,7 @@ public final class VoiceCaptureController: ObservableObject {
         self.latestSessionTranscript = ""
         self.onTextUpdated = onTextUpdated
         self.isRecording = true
+        self.isAwaitingPermissionOrStarting = true
         self.voiceStatusMessage = "正在倾听（\(speechLocale.shortLabel)）…"
 
         captureGeneration &+= 1
@@ -345,6 +347,9 @@ public final class VoiceCaptureController: ObservableObject {
                         }
                     }
                 )
+                if self.captureGeneration == generation {
+                    self.isAwaitingPermissionOrStarting = false
+                }
                 guard self.isRecording, self.captureGeneration == generation else {
                     if let orphan = driver.stop() {
                         try? FileManager.default.removeItem(at: orphan)
@@ -356,6 +361,7 @@ public final class VoiceCaptureController: ObservableObject {
                     try? FileManager.default.removeItem(at: orphan)
                 }
                 if self.captureGeneration == generation {
+                    self.isAwaitingPermissionOrStarting = false
                     self.isRecording = false
                     self.voiceStatusMessage = error.localizedDescription
                 }
@@ -370,6 +376,7 @@ public final class VoiceCaptureController: ObservableObject {
         let recordedURL = driver.stop()
         let wasRecording = isRecording
         isRecording = false
+        isAwaitingPermissionOrStarting = false
         activePressStartedAt = nil
 
         let needsASRFallback = finalizeWithASRIfNeeded

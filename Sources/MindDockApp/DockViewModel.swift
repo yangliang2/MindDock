@@ -29,17 +29,36 @@ enum QuickBarMode: String, CaseIterable, Sendable {
     }
 }
 
+struct UndoableSinkRecord: Sendable, Equatable {
+    let sunkItemId: String
+    let promotedItemId: String?
+}
+
 @MainActor
 final class DockViewModel: ObservableObject {
+    static let dockCollapsedDefaultsKey = "minddock.edgedock.collapsed"
+
     let engine: DockEngine
     let voiceController: VoiceCaptureController
     let settingsStore: MindDockSettingsStore
+    private let defaults: UserDefaults
 
     @Published private(set) var snapshot: DockSnapshot
+    @Published private(set) var queuedItems: [DockItem] = []
+    @Published var isQueueExpanded: Bool = false
+    @Published var isDockCollapsed: Bool
+
     @Published var statusBanner: String?
+    @Published private(set) var lastUndoableAction: UndoableSinkRecord?
     @Published var draftText: String = ""
     @Published var dropLaneChoice: DropLaneChoice = .auto
     @Published private(set) var speechLocale: SpeechLocale
+
+    @Published private(set) var quickDropShortcut: QuickDropShortcutPreset
+    @Published private(set) var toggleDockShortcut: ToggleDockShortcutPreset
+    @Published var hotKeyReport: HotKeyRegistrationReport
+    @Published var isShortcutConflictBannerDismissed: Bool = false
+    @Published private(set) var hasMobileBridgeConfigured: Bool
 
     @Published var quickBarMode: QuickBarMode = .drop
     @Published var recallQuery: String = ""
@@ -48,23 +67,36 @@ final class DockViewModel: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     var onStateChanged: (() -> Void)?
+    var onShortcutsChanged: ((QuickDropShortcutPreset, ToggleDockShortcutPreset) -> HotKeyRegistrationReport)?
 
     init(
         engine: DockEngine,
         voiceController: VoiceCaptureController? = nil,
         settingsStore: MindDockSettingsStore = MindDockSettingsStore(),
-        initialSettings: MindDockSettings? = nil
+        initialSettings: MindDockSettings? = nil,
+        defaults: UserDefaults = .standard
     ) throws {
         let resolvedSettings = initialSettings ?? settingsStore.load()
         self.engine = engine
         self.settingsStore = settingsStore
+        self.defaults = defaults
         self.speechLocale = resolvedSettings.speechLocale
+        self.quickDropShortcut = resolvedSettings.quickDropShortcut
+        self.toggleDockShortcut = resolvedSettings.toggleDockShortcut
+        self.hotKeyReport = HotKeyRegistrationReport(
+            quickDropShortcut: resolvedSettings.quickDropShortcut,
+            toggleDockShortcut: resolvedSettings.toggleDockShortcut
+        )
+        self.hasMobileBridgeConfigured = resolvedSettings.mobileBridgeConfig != nil
+        self.isDockCollapsed = defaults.bool(forKey: Self.dockCollapsedDefaultsKey)
         self.voiceController = voiceController ?? VoiceCaptureController(
             intelligenceClient: engine.intelligenceClient,
             hasASRFallbackEndpoint: engine.intelligenceClient.hasAudioTranscriptionEndpoint,
             speechLocale: resolvedSettings.speechLocale
         )
-        self.snapshot = try engine.getDock()
+        let initialSnap = try engine.getDock()
+        self.snapshot = initialSnap
+        self.queuedItems = (try? engine.queuedItems(lane: initialSnap.lane)) ?? []
 
         self.voiceController.objectWillChange
             .sink { [weak self] _ in
@@ -77,6 +109,15 @@ final class DockViewModel: ObservableObject {
                 self?.refresh()
             }
         }
+    }
+
+    var canUndoLastAction: Bool {
+        lastUndoableAction != nil
+    }
+
+    var activeShortcutConflictHint: String? {
+        guard !isShortcutConflictBannerDismissed else { return nil }
+        return hotKeyReport.conflictHintMessage
     }
 
     var predictedLaneForDraft: Lane {
@@ -94,9 +135,47 @@ final class DockViewModel: ObservableObject {
         }
     }
 
+    func setDockCollapsed(_ collapsed: Bool) {
+        guard isDockCollapsed != collapsed else { return }
+        isDockCollapsed = collapsed
+        defaults.set(collapsed, forKey: Self.dockCollapsedDefaultsKey)
+    }
+
+    func toggleDockCollapsed() {
+        setDockCollapsed(!isDockCollapsed)
+    }
+
+    func switchQuickDropShortcut(_ preset: QuickDropShortcutPreset) {
+        var current = settingsStore.load()
+        current.quickDropShortcut = preset
+        if preset == .optionD && current.toggleDockShortcut == .optionShiftSpace {
+            current.toggleDockShortcut = .optionShiftD
+        } else if preset == .ctrlOptionSpace && current.toggleDockShortcut == .optionShiftSpace {
+            current.toggleDockShortcut = .ctrlOptionShiftSpace
+        }
+        try? settingsStore.save(current)
+        isShortcutConflictBannerDismissed = false
+        applySettings(current, customBanner: "✓ 呼出快捷键已切换为 \(preset.displaySymbol)")
+    }
+
+    func dismissStatusBanner() {
+        statusBanner = nil
+        lastUndoableAction = nil
+    }
+
+    private func reloadSnapshotAndQueue() throws {
+        let updated = try engine.getDock()
+        snapshot = updated
+        let queue = try engine.queuedItems(lane: updated.lane)
+        queuedItems = queue
+        if queue.isEmpty {
+            isQueueExpanded = false
+        }
+    }
+
     func refresh() {
         do {
-            snapshot = try engine.getDock()
+            try reloadSnapshotAndQueue()
             onStateChanged?()
         } catch {
             statusBanner = "本地存储异常：\(error.localizedDescription)"
@@ -174,7 +253,8 @@ final class DockViewModel: ObservableObject {
             let item = try engine.drop(raw, lane: explicitLane)
             draftText = ""
             dropLaneChoice = .auto
-            snapshot = try engine.getDock()
+            lastUndoableAction = nil
+            try reloadSnapshotAndQueue()
             if item.lane != snapshot.activeLane {
                 statusBanner = "已闪投至\(item.lane.displayTitle)后台 · AI 正在备料"
             } else if item.status == .queued {
@@ -213,7 +293,8 @@ final class DockViewModel: ObservableObject {
         do {
             let item = try engine.resurface(id: id)
             recallResults.removeAll { $0.id == id }
-            snapshot = try engine.getDock()
+            lastUndoableAction = nil
+            try reloadSnapshotAndQueue()
             if item.status == .docked {
                 statusBanner = "已捞回\(item.lane.dockTitle)泊位"
             } else {
@@ -227,9 +308,24 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func shift(to lane: Lane) {
+    /// Instant local lane selection at the Mac desk — NEVER sends unsolicited outbound phone pushes.
+    func selectLaneAtDesk(_ lane: Lane) {
         do {
-            snapshot = try engine.shift(to: lane)
+            _ = try engine.shift(to: lane)
+            try reloadSnapshotAndQueue()
+            onStateChanged?()
+        } catch {
+            lastUndoableAction = nil
+            statusBanner = "切换停靠台失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Full Work ↔ Life transition shift (screen lock/sleep departure, wake arrival, or explicit menu push).
+    func performTransitionShift(to lane: Lane) {
+        do {
+            _ = try engine.shift(to: lane)
+            lastUndoableAction = nil
+            try reloadSnapshotAndQueue()
             statusBanner = "已换场至\(lane.dockTitle)"
             onStateChanged?()
             let engineRef = self.engine
@@ -239,35 +335,52 @@ final class DockViewModel: ObservableObject {
                     await MainActor.run {
                         guard let self else { return }
                         self.snapshot = result.snapshot
+                        self.queuedItems = (try? self.engine.queuedItems(lane: result.snapshot.lane)) ?? []
+                        if self.queuedItems.isEmpty {
+                            self.isQueueExpanded = false
+                        }
                         if result.pushedLifeDock {
-                            self.statusBanner = "已换场至生活 · 锁屏卡片已推送到手机飞书"
+                            self.lastUndoableAction = nil
+                            self.statusBanner = "已换场至生活 · 生活泊位已推送到手机飞书"
                         } else if let report = result.syncReport,
                                   (!report.droppedItems.isEmpty || !report.resolvedItems.isEmpty) {
+                            self.lastUndoableAction = nil
                             self.statusBanner = "已同步手机飞书：新接入 \(report.droppedItems.count) 条闪投，办结 \(report.resolvedItems.count) 项"
                         }
                         self.onStateChanged?()
                     }
                 } catch {
                     await MainActor.run {
+                        self?.lastUndoableAction = nil
                         self?.statusBanner = "手机飞书提示：\(error.localizedDescription)"
                     }
                 }
             }
         } catch {
+            lastUndoableAction = nil
             statusBanner = "换场失败：\(error.localizedDescription)"
         }
     }
 
     func handleSystemDeparture() {
-        shift(to: .life)
+        performTransitionShift(to: .life)
     }
 
     func handleSystemArrival() {
-        shift(to: .work)
+        performTransitionShift(to: .work)
     }
 
-    func applySettings(_ settings: MindDockSettings) {
+    func applySettings(_ settings: MindDockSettings, customBanner: String? = nil) {
+        let shortcutsChanged = (quickDropShortcut != settings.quickDropShortcut)
+            || (toggleDockShortcut != settings.toggleDockShortcut)
         speechLocale = settings.speechLocale
+        quickDropShortcut = settings.quickDropShortcut
+        toggleDockShortcut = settings.toggleDockShortcut
+        hasMobileBridgeConfigured = settings.mobileBridgeConfig != nil
+        if shortcutsChanged {
+            isShortcutConflictBannerDismissed = false
+        }
+
         let adapters = MindDockRuntimeAdapters.make(from: settings)
         engine.applyAdapters(adapters)
         voiceController.updateIntelligenceClient(
@@ -275,7 +388,11 @@ final class DockViewModel: ObservableObject {
             hasASRFallbackEndpoint: adapters.intelligenceClient.hasAudioTranscriptionEndpoint,
             speechLocale: settings.speechLocale
         )
-        statusBanner = "配置已保存并即时生效"
+        if let report = onShortcutsChanged?(settings.quickDropShortcut, settings.toggleDockShortcut) {
+            hotKeyReport = report
+        }
+        lastUndoableAction = nil
+        statusBanner = customBanner ?? "配置已保存并即时生效"
         onStateChanged?()
     }
 
@@ -285,8 +402,9 @@ final class DockViewModel: ObservableObject {
 
     func triggerTestMobilePush() async throws -> MobilePushTestResult {
         let result = try await engine.testMobilePush()
+        lastUndoableAction = nil
         if result.usedSamplePreview {
-            statusBanner = "已向手机飞书发送锁屏预览卡片"
+            statusBanner = "已向手机飞书发送锁屏预览示例"
         } else {
             statusBanner = "已推送 \(result.pushedBerthCount) 个生活泊位到手机锁屏"
         }
@@ -296,9 +414,8 @@ final class DockViewModel: ObservableObject {
 
     func triggerManualMobileSync() async throws -> MobileSyncReport {
         let report = try await engine.syncMobileBridge()
-        if let updated = try? engine.getDock() {
-            snapshot = updated
-        }
+        try? reloadSnapshotAndQueue()
+        lastUndoableAction = nil
         if !report.droppedItems.isEmpty || !report.resolvedItems.isEmpty {
             statusBanner = "已同步手机飞书：新增 \(report.droppedItems.count) 条闪投，办结 \(report.resolvedItems.count) 项"
         } else {
@@ -316,16 +433,16 @@ final class DockViewModel: ObservableObject {
                     _ = try await self.triggerManualMobileSync()
                 } else {
                     let report = try await self.engine.syncMobileBridge()
-                    if let updated = try? self.engine.getDock() {
-                        self.snapshot = updated
-                    }
+                    try? self.reloadSnapshotAndQueue()
                     if !report.droppedItems.isEmpty || !report.resolvedItems.isEmpty {
+                        self.lastUndoableAction = nil
                         self.statusBanner = "已同步手机飞书：新增 \(report.droppedItems.count) 条闪投，办结 \(report.resolvedItems.count) 项"
                     }
                     self.onStateChanged?()
                 }
             } catch {
                 if manual {
+                    self.lastUndoableAction = nil
                     self.statusBanner = "手机同步失败：\(error.localizedDescription)"
                 }
             }
@@ -335,7 +452,11 @@ final class DockViewModel: ObservableObject {
     func resolve(id: String) {
         do {
             let result = try engine.resolveBerth(id: id)
-            snapshot = try engine.getDock()
+            try reloadSnapshotAndQueue()
+            lastUndoableAction = UndoableSinkRecord(
+                sunkItemId: result.sunkItem.id,
+                promotedItemId: result.promotedItem?.id
+            )
             if result.promotedItem != nil {
                 statusBanner = "✓ 已办结沉入深海 · 候补首项已自动递补"
             } else {
@@ -343,29 +464,74 @@ final class DockViewModel: ObservableObject {
             }
             onStateChanged?()
         } catch {
+            lastUndoableAction = nil
             statusBanner = "办结失败：\(error.localizedDescription)"
+        }
+    }
+
+    func promoteQueuedItem(id: String) {
+        do {
+            let promoted = try engine.promoteQueuedItem(id: id)
+            lastUndoableAction = nil
+            try reloadSnapshotAndQueue()
+            statusBanner = "↑ 已将候补事项提前调入\(promoted.lane.dockTitle)泊位"
+            onStateChanged?()
+        } catch {
+            lastUndoableAction = nil
+            statusBanner = "提前上台失败：\(error.localizedDescription)"
+        }
+    }
+
+    func undoLastAction() {
+        guard let undoRecord = lastUndoableAction else { return }
+        lastUndoableAction = nil
+        do {
+            let restored = try engine.undoSink(
+                sunkItemId: undoRecord.sunkItemId,
+                demotePromotedItemId: undoRecord.promotedItemId
+            )
+            try reloadSnapshotAndQueue()
+            if restored.status == .docked {
+                statusBanner = "↩ 已撤销并恢复至\(restored.lane.dockTitle)泊位"
+            } else {
+                statusBanner = "↩ 已撤销并恢复至\(restored.lane.displayTitle)候补队列"
+            }
+            onStateChanged?()
+        } catch {
+            statusBanner = "撤销失败：\(error.localizedDescription)"
         }
     }
 
     func flipLane(id: String) {
         do {
             let updated = try engine.reclassify(id: id, to: .flipLane)
-            snapshot = try engine.getDock()
+            lastUndoableAction = nil
+            try reloadSnapshotAndQueue()
             let placement = updated.status == .docked ? "泊位" : "候补队列"
             statusBanner = "已切到\(updated.lane.displayTitle)\(placement)"
             onStateChanged?()
         } catch {
+            lastUndoableAction = nil
             statusBanner = "切换分道失败：\(error.localizedDescription)"
         }
     }
 
     func sinkToDeep(id: String) {
         do {
-            _ = try engine.reclassify(id: id, to: .deep)
-            snapshot = try engine.getDock()
-            statusBanner = "已沉入深海留存"
+            let result = try engine.resolveBerth(id: id)
+            try reloadSnapshotAndQueue()
+            lastUndoableAction = UndoableSinkRecord(
+                sunkItemId: result.sunkItem.id,
+                promotedItemId: result.promotedItem?.id
+            )
+            if result.promotedItem != nil {
+                statusBanner = "↓ 已沉入深海 · 候补首项已自动递补"
+            } else {
+                statusBanner = "↓ 已沉入深海留存"
+            }
             onStateChanged?()
         } catch {
+            lastUndoableAction = nil
             statusBanner = "沉底失败：\(error.localizedDescription)"
         }
     }

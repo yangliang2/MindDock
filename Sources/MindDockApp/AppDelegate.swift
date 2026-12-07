@@ -10,6 +10,10 @@ final class FocusTriggerModel: ObservableObject {
 @MainActor
 final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private var quickDropMenuItem: NSMenuItem?
+    private var toggleDockMenuItem: NSMenuItem?
+    private var collapseDockMenuItem: NSMenuItem?
+
     private var settingsStore = MindDockSettingsStore()
     private var viewModel: DockViewModel?
     private var settingsViewModel: SettingsViewModel?
@@ -40,7 +44,7 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
 
             setupPanels(with: vm)
             setupStatusItem(with: vm)
-            setupHotKeys()
+            setupHotKeys(with: vm)
             setupSystemShiftMonitor(with: vm)
 
             vm.onStateChanged = { [weak self] in
@@ -98,7 +102,13 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
             self?.dismissQuickDropAndRestoreFocus()
         }
         quickPanel.onDidResignKey = { [weak self] in
-            self?.viewModel?.stopVoiceCapture()
+            guard let self, let panel = self.quickDropPanel, panel.isVisible else { return }
+            if self.viewModel?.voiceController.isAwaitingPermissionOrStarting == true {
+                return
+            }
+            self.viewModel?.cancelQuickBarSession()
+            panel.orderOut(nil)
+            self.previousExternalApp = nil
         }
         self.quickDropPanel = quickPanel
     }
@@ -106,17 +116,17 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem(with vm: DockViewModel) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.statusItem = item
-        updateStatusItemAppearance()
 
         let menu = NSMenu()
 
         let quickDropItem = NSMenuItem(
-            title: "闪投… (⌥Space)",
+            title: "闪投… (\(vm.quickDropShortcut.displaySymbol))",
             action: #selector(handleQuickDropMenu),
             keyEquivalent: ""
         )
         quickDropItem.target = self
         menu.addItem(quickDropItem)
+        self.quickDropMenuItem = quickDropItem
 
         let recallItem = NSMenuItem(
             title: "从深海打捞…",
@@ -127,30 +137,56 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(recallItem)
 
         let toggleDockItem = NSMenuItem(
-            title: "显示/隐藏停靠台 (⌥⇧Space)",
+            title: "显示/隐藏停靠台 (\(vm.toggleDockShortcut.displaySymbol))",
             action: #selector(handleToggleEdgeDockMenu),
             keyEquivalent: ""
         )
         toggleDockItem.target = self
         menu.addItem(toggleDockItem)
+        self.toggleDockMenuItem = toggleDockItem
+
+        let collapseItem = NSMenuItem(
+            title: vm.isDockCollapsed ? "展开边缘停靠台" : "收起为侧边胶囊",
+            action: #selector(handleToggleCollapseDock),
+            keyEquivalent: ""
+        )
+        collapseItem.target = self
+        menu.addItem(collapseItem)
+        self.collapseDockMenuItem = collapseItem
+
+        let resetPosItem = NSMenuItem(
+            title: "重置停靠台位置",
+            action: #selector(handleResetDockPosition),
+            keyEquivalent: ""
+        )
+        resetPosItem.target = self
+        menu.addItem(resetPosItem)
 
         menu.addItem(.separator())
 
-        let shiftWorkItem = NSMenuItem(
-            title: "换场至工作停靠台",
-            action: #selector(handleShiftWork),
+        let viewWorkItem = NSMenuItem(
+            title: "查看工作停靠台",
+            action: #selector(handleSelectWorkDesk),
             keyEquivalent: ""
         )
-        shiftWorkItem.target = self
-        menu.addItem(shiftWorkItem)
+        viewWorkItem.target = self
+        menu.addItem(viewWorkItem)
 
-        let shiftLifeItem = NSMenuItem(
-            title: "换场至生活停靠台",
-            action: #selector(handleShiftLife),
+        let viewLifeItem = NSMenuItem(
+            title: "查看生活停靠台",
+            action: #selector(handleSelectLifeDesk),
             keyEquivalent: ""
         )
-        shiftLifeItem.target = self
-        menu.addItem(shiftLifeItem)
+        viewLifeItem.target = self
+        menu.addItem(viewLifeItem)
+
+        let departurePushItem = NSMenuItem(
+            title: "换场并推送生活泊位到手机锁屏",
+            action: #selector(handleTransitionShiftToLifeAndPush),
+            keyEquivalent: ""
+        )
+        departurePushItem.target = self
+        menu.addItem(departurePushItem)
 
         let syncMobileItem = NSMenuItem(
             title: "立即同步手机飞书",
@@ -195,16 +231,39 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quitItem)
 
         item.menu = menu
+        updateStatusItemAppearance()
     }
 
-    private func setupHotKeys() {
+    private func setupHotKeys(with vm: DockViewModel) {
         HotKeyManager.shared.onQuickDrop = { [weak self] in
             self?.toggleQuickDrop()
         }
         HotKeyManager.shared.onToggleEdgeDock = { [weak self] in
             self?.toggleEdgeDock()
         }
-        HotKeyManager.shared.registerDefaultHotKeys()
+        vm.onShortcutsChanged = { [weak self] quickDrop, toggleDock in
+            let report = HotKeyManager.shared.registerHotKeys(
+                quickDrop: quickDrop,
+                toggleDock: toggleDock
+            )
+            self?.updateShortcutMenuTitles(quickDrop: quickDrop, toggleDock: toggleDock)
+            return report
+        }
+
+        let initialReport = HotKeyManager.shared.registerHotKeys(
+            quickDrop: vm.quickDropShortcut,
+            toggleDock: vm.toggleDockShortcut
+        )
+        vm.hotKeyReport = initialReport
+        updateShortcutMenuTitles(quickDrop: vm.quickDropShortcut, toggleDock: vm.toggleDockShortcut)
+    }
+
+    private func updateShortcutMenuTitles(
+        quickDrop: QuickDropShortcutPreset,
+        toggleDock: ToggleDockShortcutPreset
+    ) {
+        quickDropMenuItem?.title = "闪投… (\(quickDrop.displaySymbol))"
+        toggleDockMenuItem?.title = "显示/隐藏停靠台 (\(toggleDock.displaySymbol))"
     }
 
     private func setupSystemShiftMonitor(with vm: DockViewModel) {
@@ -233,6 +292,7 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
             button.imagePosition = .imageLeading
         }
         button.title = " \(snap.berths.count)/\(DockEngine.maxBerths)"
+        collapseDockMenuItem?.title = vm.isDockCollapsed ? "展开边缘停靠台" : "收起为侧边胶囊"
     }
 
     // MARK: - Panel Visibility & Non-Intrusive Focus Management
@@ -249,7 +309,9 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
     func showEdgeDock() {
         guard let panel = edgeDockPanel else { return }
         viewModel?.refresh()
-        panel.positionAtRightScreenEdge()
+        if !panel.isVisible {
+            panel.restoreSavedPositionOrSnapRightEdge()
+        }
         panel.orderFrontRegardless()
     }
 
@@ -259,7 +321,7 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
 
     func toggleQuickDrop() {
         guard let panel = quickDropPanel else { return }
-        if panel.isVisible && panel.isKeyWindow {
+        if panel.isVisible {
             dismissQuickDropAndRestoreFocus()
         } else {
             showQuickDrop(mode: .drop)
@@ -370,7 +432,7 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // Standard Edit menu enables ⌘V / ⌘C / ⌘X / ⌘A / ⌘Z inside accessory-app TextFields & SecureFields
+        // Standard Edit menu enables ⌘V / ⌘C / ⌘X / ⌘A / ⌘Z inside accessory-app TextFields
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "编辑")
         editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
@@ -406,13 +468,31 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
         toggleEdgeDock()
     }
 
-    @objc private func handleShiftWork() {
-        viewModel?.shift(to: .work)
+    @objc private func handleToggleCollapseDock() {
+        viewModel?.toggleDockCollapsed()
+        updateStatusItemAppearance()
         showEdgeDock()
     }
 
-    @objc private func handleShiftLife() {
-        viewModel?.shift(to: .life)
+    @objc private func handleResetDockPosition() {
+        viewModel?.setDockCollapsed(false)
+        updateStatusItemAppearance()
+        edgeDockPanel?.resetPositionToRightEdge()
+        showEdgeDock()
+    }
+
+    @objc private func handleSelectWorkDesk() {
+        viewModel?.selectLaneAtDesk(.work)
+        showEdgeDock()
+    }
+
+    @objc private func handleSelectLifeDesk() {
+        viewModel?.selectLaneAtDesk(.life)
+        showEdgeDock()
+    }
+
+    @objc private func handleTransitionShiftToLifeAndPush() {
+        viewModel?.performTransitionShift(to: .life)
         showEdgeDock()
     }
 

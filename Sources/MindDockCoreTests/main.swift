@@ -2597,6 +2597,379 @@ let allTests: [TestCase] = [
             "im:chat:readonly",
             "im:resource"
         ]))
+    },
+    TestCase(name: "shortcut_presets_map_carbon_codes_detect_conflicts_and_persist_backward_compatibly") {
+        // 1. Carbon keyCode & modifier mappings
+        try expectEqual(QuickDropShortcutPreset.optionSpace.rawValue, "option_space")
+        try expectEqual(QuickDropShortcutPreset.optionSpace.displaySymbol, "⌥Space")
+        try expectEqual(QuickDropShortcutPreset.optionSpace.carbonKeyCode, 49)
+        try expectEqual(QuickDropShortcutPreset.optionSpace.carbonModifiers, 0x0800)
+
+        try expectEqual(QuickDropShortcutPreset.ctrlOptionSpace.rawValue, "ctrl_option_space")
+        try expectEqual(QuickDropShortcutPreset.ctrlOptionSpace.displaySymbol, "⌃⌥Space")
+        try expectEqual(QuickDropShortcutPreset.ctrlOptionSpace.carbonKeyCode, 49)
+        try expectEqual(QuickDropShortcutPreset.ctrlOptionSpace.carbonModifiers, 0x1800)
+
+        try expectEqual(QuickDropShortcutPreset.optionD.rawValue, "option_d")
+        try expectEqual(QuickDropShortcutPreset.optionD.displaySymbol, "⌥D")
+        try expectEqual(QuickDropShortcutPreset.optionD.carbonKeyCode, 2)
+        try expectEqual(QuickDropShortcutPreset.optionD.carbonModifiers, 0x0800)
+
+        try expectEqual(QuickDropShortcutPreset.cmdShiftSpace.rawValue, "cmd_shift_space")
+        try expectEqual(QuickDropShortcutPreset.cmdShiftSpace.displaySymbol, "⌘⇧Space")
+        try expectEqual(QuickDropShortcutPreset.cmdShiftSpace.carbonKeyCode, 49)
+        try expectEqual(QuickDropShortcutPreset.cmdShiftSpace.carbonModifiers, 0x0300)
+
+        try expectEqual(ToggleDockShortcutPreset.optionShiftSpace.rawValue, "option_shift_space")
+        try expectEqual(ToggleDockShortcutPreset.optionShiftSpace.displaySymbol, "⌥⇧Space")
+        try expectEqual(ToggleDockShortcutPreset.optionShiftSpace.carbonKeyCode, 49)
+        try expectEqual(ToggleDockShortcutPreset.optionShiftSpace.carbonModifiers, 0x0A00)
+
+        try expectEqual(ToggleDockShortcutPreset.ctrlOptionShiftSpace.rawValue, "ctrl_option_shift_space")
+        try expectEqual(ToggleDockShortcutPreset.ctrlOptionShiftSpace.displaySymbol, "⌃⌥⇧Space")
+        try expectEqual(ToggleDockShortcutPreset.ctrlOptionShiftSpace.carbonKeyCode, 49)
+        try expectEqual(ToggleDockShortcutPreset.ctrlOptionShiftSpace.carbonModifiers, 0x1A00)
+
+        try expectEqual(ToggleDockShortcutPreset.optionShiftD.rawValue, "option_shift_d")
+        try expectEqual(ToggleDockShortcutPreset.optionShiftD.displaySymbol, "⌥⇧D")
+        try expectEqual(ToggleDockShortcutPreset.optionShiftD.carbonKeyCode, 2)
+        try expectEqual(ToggleDockShortcutPreset.optionShiftD.carbonModifiers, 0x0A00)
+
+        // 2. Conflict detection report
+        let cleanReport = HotKeyRegistrationReport(
+            quickDropShortcut: .optionSpace,
+            toggleDockShortcut: .optionShiftSpace,
+            quickDropStatus: 0,
+            toggleDockStatus: 0,
+            runningBundleIDs: ["com.apple.Safari"]
+        )
+        try expectEqual(cleanReport.hasQuickDropConflictOrWarning, false)
+        try expectEqual(cleanReport.conflictHintMessage, nil)
+
+        let chatGPTConflict = HotKeyRegistrationReport(
+            quickDropShortcut: .optionSpace,
+            toggleDockShortcut: .optionShiftSpace,
+            quickDropStatus: 0,
+            toggleDockStatus: 0,
+            runningBundleIDs: ["com.openai.chat", "com.apple.Terminal"]
+        )
+        try expectEqual(chatGPTConflict.hasQuickDropConflictOrWarning, true)
+        try expectEqual(chatGPTConflict.conflictingAppBundleIDs, ["com.openai.chat"])
+        try expectTrue(chatGPTConflict.conflictHintMessage != nil, "Expected conflict hint for ChatGPT on ⌥Space")
+
+        let resolvedWithOptionD = HotKeyRegistrationReport(
+            quickDropShortcut: .optionD,
+            toggleDockShortcut: .optionShiftD,
+            quickDropStatus: 0,
+            toggleDockStatus: 0,
+            runningBundleIDs: ["com.openai.chat", "com.raycast.macos"]
+        )
+        try expectEqual(resolvedWithOptionD.hasQuickDropConflictOrWarning, false)
+
+        let osStatusFailure = HotKeyRegistrationReport(
+            quickDropShortcut: .optionD,
+            toggleDockShortcut: .optionShiftSpace,
+            quickDropStatus: -9878,
+            toggleDockStatus: 0,
+            runningBundleIDs: []
+        )
+        try expectEqual(osStatusFailure.isQuickDropRegistered, false)
+        try expectEqual(osStatusFailure.hasQuickDropConflictOrWarning, true)
+
+        // 3. Backward-compatible JSON decode & round-trip persistence via MindDockSettingsStore
+        let legacyJSON = Data(#"{"llmBaseURL":"https://api.deepseek.com/v1","onboardingCompleted":true}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(MindDockSettings.self, from: legacyJSON)
+        try expectEqual(decodedLegacy.quickDropShortcut, .optionSpace)
+        try expectEqual(decodedLegacy.toggleDockShortcut, .optionShiftSpace)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MindDockShortcutSettings-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let configURL = tempDir.appendingPathComponent("config.json")
+        let envURL = tempDir.appendingPathComponent(".env")
+        let store = MindDockSettingsStore(
+            configJSONURL: configURL,
+            primaryDotEnvURL: envURL,
+            environment: [:],
+            defaults: nil
+        )
+        var settings = MindDockSettings()
+        settings.quickDropShortcut = .optionD
+        settings.toggleDockShortcut = .optionShiftD
+        try store.save(settings)
+
+        let reloaded = store.load()
+        try expectEqual(reloaded.quickDropShortcut, .optionD)
+        try expectEqual(reloaded.toggleDockShortcut, .optionShiftD)
+
+        let dotEnvText = try String(contentsOf: envURL, encoding: .utf8)
+        try expectTrue(dotEnvText.contains("MINDDOCK_QUICK_DROP_SHORTCUT='option_d'"), "Expected quickDrop shortcut in .env")
+        try expectTrue(dotEnvText.contains("MINDDOCK_TOGGLE_DOCK_SHORTCUT='option_shift_d'"), "Expected toggleDock shortcut in .env")
+
+        let envOverrideStore = MindDockSettingsStore(
+            configJSONURL: configURL,
+            primaryDotEnvURL: envURL,
+            environment: [
+                "MINDDOCK_QUICK_DROP_SHORTCUT": "ctrl_option_space",
+                "MINDDOCK_TOGGLE_DOCK_SHORTCUT": "ctrl_option_shift_space"
+            ],
+            defaults: nil
+        )
+        let envOverridden = envOverrideStore.load()
+        try expectEqual(envOverridden.quickDropShortcut, .ctrlOptionSpace)
+        try expectEqual(envOverridden.toggleDockShortcut, .ctrlOptionShiftSpace)
+    },
+    TestCase(name: "queued_items_returns_fifo_and_promote_queued_item_docks_directly_or_swaps_with_berth_three") {
+        try withTempDatabasePath { dbPath in
+            let engine = try DockEngine(databasePath: dbPath)
+            let w1 = try engine.drop("工位事项 1", lane: .work)
+            let w2 = try engine.drop("工位事项 2", lane: .work)
+            _ = try engine.drop("生活事项 A", lane: .life)
+
+            // Under capacity (< 3): queue is empty
+            try expectEqual(try engine.queuedItems(lane: .work).count, 0)
+
+            let w3 = try engine.drop("工位事项 3", lane: .work)
+            let w4 = try engine.drop("候补事项 4", lane: .work)
+            let w5 = try engine.drop("候补事项 5", lane: .work)
+
+            // Verify FIFO ordering of queuedItems
+            let workQueue = try engine.queuedItems(lane: .work)
+            try expectEqual(workQueue.map(\.id), [w4.id, w5.id])
+            try expectEqual(try engine.queuedItems().map(\.id), [w4.id, w5.id], "Default nil lane inspects activeLane")
+            try expectEqual(try engine.queuedItems(lane: .life).count, 0)
+
+            // Case A: Full capacity (3 berths) -> promoting w5 swaps with Berth #3 (w3)
+            let promotedAtFull = try engine.promoteQueuedItem(id: w5.id)
+            try expectEqual(promotedAtFull.status, .docked)
+            let snapAfterSwap = try engine.getDock(lane: .work)
+            try expectEqual(snapAfterSwap.berths.count, 3)
+            try expectEqual(snapAfterSwap.berths.map(\.id), [w1.id, w2.id, w5.id], "Berth #3 w3 should be swapped out for w5")
+            try expectEqual(snapAfterSwap.queuedCount, 2)
+            let queueAfterSwap = try engine.queuedItems(lane: .work)
+            try expectEqual(queueAfterSwap.map(\.id), [w3.id, w4.id], "Demoted w3 (earlier created_at) precedes w4 in FIFO")
+
+            // Case B: Under capacity (< 3 berths) -> promoting docks directly without demoting existing berths
+            let l2 = try engine.drop("生活事项 B", lane: .life)
+            _ = try engine.resolveBerth(id: l2.id) // life now has 1 docked berth ("生活事项 A") and l2 off-stage
+            let promotedUnderCap = try engine.promoteQueuedItem(id: l2.id)
+            try expectEqual(promotedUnderCap.status, .docked)
+            let lifeSnap = try engine.getDock(lane: .life)
+            try expectEqual(lifeSnap.berths.count, 2, "Should dock directly into Berth #2 when < 3 berths")
+            try expectEqual(lifeSnap.berths.last?.id, l2.id)
+        }
+    },
+    TestCase(name: "undo_resolve_restores_sunk_berth_demotes_promoted_item_and_never_exceeds_three_berth_cap") {
+        try withTempDatabasePath { dbPath in
+            let engine = try DockEngine(databasePath: dbPath)
+            let w1 = try engine.drop("评审接口契约", lane: .work)
+            let w2 = try engine.drop("修复内存泄漏", lane: .work)
+            let w3 = try engine.drop("更新发布说明", lane: .work)
+            let w4 = try engine.drop("整理监控告警", lane: .work)
+            let w5 = try engine.drop("核对灰度指标", lane: .work)
+
+            // 1. Resolve Berth #1 when queue has [w4, w5] -> w4 auto-promotes
+            let resolveResult = try engine.resolveBerth(id: w1.id)
+            try expectEqual(resolveResult.sunkItem.id, w1.id)
+            try expectEqual(resolveResult.sunkItem.status, .deep)
+            try expectEqual(resolveResult.promotedItem?.id, w4.id)
+            try expectEqual(try engine.getDock(lane: .work).berths.map(\.id), [w2.id, w3.id, w4.id])
+
+            // Undo resolve -> w4 demoted back to front of queue, w1 restored to Berth #1, cap stays 3
+            let restored1 = try engine.undoResolve(resolveResult)
+            try expectEqual(restored1.id, w1.id)
+            try expectEqual(restored1.status, .docked)
+            let snapAfterUndo = try engine.getDock(lane: .work)
+            try expectEqual(snapAfterUndo.berths.count, 3)
+            try expectEqual(snapAfterUndo.berths.map(\.id), [w1.id, w2.id, w3.id])
+            try expectEqual(snapAfterUndo.deepCount, 0)
+            try expectEqual(try engine.queuedItems(lane: .work).map(\.id), [w4.id, w5.id])
+
+            // 2. When berths become full with new drops before undo (no promoted item to demote), undo restores to .queued
+            let lifeEngine = try DockEngine(databasePath: ":memory:")
+            let l1 = try lifeEngine.drop("买猫粮", lane: .life)
+            let l2 = try lifeEngine.drop("拿快递", lane: .life)
+            let resUnderCap = try lifeEngine.resolveBerth(id: l1.id)
+            try expectEqual(resUnderCap.promotedItem, nil)
+            // User drops 2 more items filling all 3 berths before hitting undo
+            let l3 = try lifeEngine.drop("洗衣服", lane: .life)
+            let l4 = try lifeEngine.drop("订机票", lane: .life)
+            try expectEqual(try lifeEngine.getDock(lane: .life).berths.map(\.id), [l2.id, l3.id, l4.id])
+
+            let restoredWhenFull = try lifeEngine.undoResolve(resUnderCap)
+            try expectEqual(restoredWhenFull.status, .queued, "Must restore to .queued if all 3 berths were filled in the meantime")
+            let lifeSnap = try lifeEngine.getDock(lane: .life)
+            try expectEqual(lifeSnap.berths.count, 3)
+            try expectEqual(lifeSnap.queuedCount, 1)
+            try expectEqual(lifeSnap.deepCount, 0)
+        }
+    },
+    TestCase(name: "desk_lane_switch_shifts_locally_with_zero_outbound_push_until_real_departure_shift_and_sync") {
+        try runAsyncTest {
+            try await withTempDatabasePathAsync { dbPath in
+                let fakeBridge = FakeMobileBridgeClient()
+                let engine = try DockEngine(
+                    databasePath: dbPath,
+                    intelligenceClient: StubPrepIntelligence(defaultPrep: "路过花店顺手买"),
+                    mobileBridge: fakeBridge
+                )
+
+                let lifeDrop = try engine.drop("下班给家里买向日葵", lane: .life)
+                _ = try await engine.awaitPrep(id: lifeDrop.id)
+
+                // Desk tab switch to .life -> purely local, ZERO outbound lock-screen push
+                let deskLifeSnap = try engine.shift(to: .life)
+                try expectEqual(deskLifeSnap.lane, .life)
+                try expectEqual(deskLifeSnap.activeLane, .life)
+                try expectEqual(deskLifeSnap.berths.map(\.id), [lifeDrop.id])
+                try expectEqual(fakeBridge.pushedPayloads.count, 0, "Desk lane switch must NEVER push to phone")
+                try expectEqual(fakeBridge.pullCursorsReceived.count, 0, "Desk lane switch must be purely local")
+
+                // Desk tab switch back to .work -> purely local
+                let deskWorkSnap = try engine.shift(to: .work)
+                try expectEqual(deskWorkSnap.lane, .work)
+                try expectEqual(fakeBridge.pushedPayloads.count, 0)
+                try expectEqual(fakeBridge.pullCursorsReceived.count, 0)
+
+                // Actual system departure (screen lock / sleep) -> shiftAndSync pushes Life Dock to phone!
+                let departureResult = try await engine.shiftAndSync(to: .life)
+                try expectEqual(departureResult.pushedLifeDock, true)
+                try expectEqual(fakeBridge.pushedPayloads.count, 1)
+                try expectEqual(fakeBridge.pushedPayloads[0].berths.map(\.raw), ["下班给家里买向日葵"])
+            }
+        }
+    },
+    TestCase(name: "voice_capture_tracks_awaiting_permission_or_starting_until_driver_starts_or_cancels") {
+        try runAsyncTest {
+            final class DelayedPermissionDriver: VoiceCaptureSessionDriver, @unchecked Sendable {
+                private let lock = NSLock()
+                private var active = false
+                private var continuation: CheckedContinuation<Void, Never>?
+
+                var isHardwareActive: Bool {
+                    lock.withLock { active }
+                }
+
+                func resumePermissionPrompt() {
+                    let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                        let c = continuation
+                        continuation = nil
+                        return c
+                    }
+                    cont?.resume()
+                }
+
+                func start(
+                    locale: SpeechLocale,
+                    recordFallbackFile: Bool,
+                    onTranscript: @escaping @Sendable (String, Bool) -> Void,
+                    onError: @escaping @Sendable (String) -> Void
+                ) async throws {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        lock.withLock {
+                            self.continuation = cont
+                        }
+                    }
+                    lock.withLock { active = true }
+                }
+
+                func stop() -> URL? {
+                    let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                        active = false
+                        let c = continuation
+                        continuation = nil
+                        return c
+                    }
+                    cont?.resume()
+                    return nil
+                }
+            }
+
+            let driver = DelayedPermissionDriver()
+            let controller = await MainActor.run {
+                VoiceCaptureController(driver: driver, speechLocale: .zhCN)
+            }
+
+            let initialFlag = await MainActor.run { controller.isAwaitingPermissionOrStarting }
+            try expectEqual(initialFlag, false)
+
+            await MainActor.run {
+                controller.startCapture(currentDraft: "") { _ in }
+            }
+            let duringPromptFlag = await MainActor.run { controller.isAwaitingPermissionOrStarting }
+            try expectEqual(duringPromptFlag, true, "Should guard panel dismissal while awaiting TCC permission or engine start")
+
+            // Give startTask a turn to suspend inside driver.start
+            try await Task.sleep(nanoseconds: 20_000_000)
+            driver.resumePermissionPrompt()
+            await controller.awaitCaptureStarted()
+
+            let afterStartFlag = await MainActor.run { controller.isAwaitingPermissionOrStarting }
+            let recordingFlag = await MainActor.run { controller.isRecording }
+            try expectEqual(afterStartFlag, false, "Must clear awaiting flag once driver.start finishes")
+            try expectEqual(recordingFlag, true)
+
+            await MainActor.run {
+                controller.stopCapture(finalizeWithASRIfNeeded: false)
+            }
+            let afterStopFlag = await MainActor.run { controller.isAwaitingPermissionOrStarting }
+            try expectEqual(afterStopFlag, false)
+        }
+    },
+    TestCase(name: "panel_geometry_preserves_top_anchor_on_resize_clamps_to_screen_and_snaps_edge_pill") {
+        let visibleScreen = CGRect(x: 0, y: 40, width: 1440, height: 860) // maxY = 900
+
+        // 1. QuickDrop mode switch (132pt -> 320pt) keeps maxY fixed
+        let dropFrame = CGRect(x: 440, y: 620, width: 560, height: 132) // maxY = 752
+        let recallProposed = CGRect(x: 440, y: 620, width: 560, height: 320)
+        let anchoredRecall = PanelGeometryCalculator.topAnchoredFrame(
+            proposedFrame: recallProposed,
+            previousFrame: dropFrame,
+            visibleFrame: visibleScreen,
+            bottomMargin: 20
+        )
+        try expectEqual(anchoredRecall.maxY, dropFrame.maxY, "Top edge maxY must stay fixed when switching QuickDrop -> Recall")
+        try expectEqual(anchoredRecall.origin.y, 432)
+
+        // Clamp when near bottom of screen so panel never goes off-screen below minY + 20
+        let lowDropFrame = CGRect(x: 440, y: 150, width: 560, height: 132) // maxY = 282
+        let tallProposed = CGRect(x: 440, y: 150, width: 560, height: 320) // 282 - 320 = -38 < 60
+        let clampedRecall = PanelGeometryCalculator.topAnchoredFrame(
+            proposedFrame: tallProposed,
+            previousFrame: lowDropFrame,
+            visibleFrame: visibleScreen,
+            bottomMargin: 20
+        )
+        try expectEqual(clampedRecall.origin.y, 60, "Must clamp origin.y >= visibleFrame.minY + 20")
+
+        // 2. Saved EdgeDock origin clamps cleanly if monitor resolution shrinks
+        let offscreenSavedOrigin = CGPoint(x: 1800, y: -120)
+        let clampedDockOrigin = PanelGeometryCalculator.clampedOrigin(
+            savedOrigin: offscreenSavedOrigin,
+            panelSize: CGSize(width: 320, height: 460),
+            visibleFrames: [visibleScreen],
+            margin: 10
+        )
+        try expectEqual(clampedDockOrigin.x, 1440 - 320 - 10)
+        try expectEqual(clampedDockOrigin.y, 40 + 10)
+
+        // 3. Edge Pill collapse pins to right screen edge while preserving topY
+        let customExpanded = CGRect(x: 920, y: 380, width: 320, height: 420) // maxY = 800
+        let pillFrame = PanelGeometryCalculator.collapsedPillFrame(
+            fromExpandedFrame: customExpanded,
+            pillSize: CGSize(width: 112, height: 38),
+            visibleFrame: visibleScreen,
+            rightMargin: 10
+        )
+        try expectEqual(pillFrame.origin.x, 1440 - 112 - 10)
+        try expectEqual(pillFrame.maxY, 800)
+
+        // 4. Secret sanitizer trims accidental trailing newlines/spaces and formats masked pill
+        try expectEqual(SecretInputSanitizer.sanitizePastedSecret("  sk-abcd1234efgh5678\n "), "sk-abcd1234efgh5678")
+        try expectEqual(SecretInputSanitizer.sanitizePastedSecret("   \n  "), nil)
+        try expectEqual(SecretInputSanitizer.maskedPreview("sk-abcd1234efgh5678"), "sk-a••••••5678")
     }
 ]
 

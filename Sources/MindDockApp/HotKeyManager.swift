@@ -1,5 +1,7 @@
-import Foundation
+import AppKit
 import Carbon
+import Foundation
+import MindDockCore
 
 private func mindDockHotKeyCallback(
     _ nextHandler: EventHandlerCallRef?,
@@ -44,7 +46,16 @@ final class HotKeyManager {
 
     private init() {}
 
-    func registerDefaultHotKeys() {
+    @discardableResult
+    func registerDefaultHotKeys() -> HotKeyRegistrationReport {
+        registerHotKeys(quickDrop: .optionSpace, toggleDock: .optionShiftSpace)
+    }
+
+    @discardableResult
+    func registerHotKeys(
+        quickDrop: QuickDropShortcutPreset,
+        toggleDock: ToggleDockShortcutPreset
+    ) -> HotKeyRegistrationReport {
         unregisterAll()
 
         var eventSpec = EventTypeSpec(
@@ -61,26 +72,41 @@ final class HotKeyManager {
             &eventHandlerRef
         )
 
-        // Option + Space -> Quick Drop floating bar (zero Accessibility permissions needed)
         let quickDropID = EventHotKeyID(signature: Self.signature, id: Self.quickDropHotKeyID)
-        RegisterEventHotKey(
-            UInt32(kVK_Space),
-            UInt32(optionKey),
+        let quickStatus = RegisterEventHotKey(
+            quickDrop.carbonKeyCode,
+            quickDrop.carbonModifiers,
             quickDropID,
             GetApplicationEventTarget(),
             0,
             &quickDropRef
         )
+        if quickStatus != noErr {
+            quickDropRef = nil
+        }
 
-        // Option + Shift + Space -> Toggle non-activating Screen-Edge Dock
         let toggleDockID = EventHotKeyID(signature: Self.signature, id: Self.toggleDockHotKeyID)
-        RegisterEventHotKey(
-            UInt32(kVK_Space),
-            UInt32(optionKey | shiftKey),
+        let toggleStatus = RegisterEventHotKey(
+            toggleDock.carbonKeyCode,
+            toggleDock.carbonModifiers,
             toggleDockID,
             GetApplicationEventTarget(),
             0,
             &toggleDockRef
+        )
+        if toggleStatus != noErr {
+            toggleDockRef = nil
+        }
+
+        let runningBundles = Set(
+            NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
+        )
+        return HotKeyRegistrationReport(
+            quickDropShortcut: quickDrop,
+            toggleDockShortcut: toggleDock,
+            quickDropStatus: Int32(quickStatus),
+            toggleDockStatus: Int32(toggleStatus),
+            runningBundleIDs: runningBundles
         )
     }
 
