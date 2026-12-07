@@ -11,6 +11,10 @@ let package = Package(
             name: "MindDockCore",
             targets: ["MindDockCore"]
         ),
+        .library(
+            name: "MindDockUI",
+            targets: ["MindDockUI"]
+        ),
         .executable(
             name: "MindDockApp",
             targets: ["MindDockApp"]
@@ -29,8 +33,8 @@ let package = Package(
                 .linkedFramework("Speech")
             ]
         ),
-        .executableTarget(
-            name: "MindDockApp",
+        .target(
+            name: "MindDockUI",
             dependencies: ["MindDockCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -42,8 +46,20 @@ let package = Package(
             ]
         ),
         .executableTarget(
+            name: "MindDockApp",
+            dependencies: ["MindDockUI", "MindDockCore"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI")
+            ]
+        ),
+        .executableTarget(
             name: "MindDockCoreTests",
-            dependencies: ["MindDockCore"]
+            dependencies: ["MindDockCore", "MindDockUI"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI")
+            ]
         )
     ]
 )

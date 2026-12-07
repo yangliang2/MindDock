@@ -5,21 +5,21 @@ import Foundation
 import MindDockCore
 import SwiftUI
 
-enum SettingsFeedbackKind: Equatable {
+public enum SettingsFeedbackKind: Equatable {
     case neutral
     case working
     case success
     case error
 }
 
-enum FeishuSetupMode: String, CaseIterable, Identifiable {
+public enum FeishuSetupMode: String, CaseIterable, Identifiable {
     case qrScan
     case webhook
     case manualCredentials
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var tabTitle: String {
+    public var tabTitle: String {
         switch self {
         case .qrScan:
             return "📱 飞书扫码一键创建"
@@ -30,7 +30,7 @@ enum FeishuSetupMode: String, CaseIterable, Identifiable {
         }
     }
 
-    var badgeText: String? {
+    public var badgeText: String? {
         switch self {
         case .qrScan:
             return "推荐 · 免填密钥"
@@ -42,7 +42,7 @@ enum FeishuSetupMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum FeishuQRViewState: Equatable {
+public enum FeishuQRViewState: Equatable {
     case idle
     case loadingQR
     case waitingForScan(qrURL: URL, userCode: String, isLarkDomain: Bool)
@@ -52,10 +52,10 @@ enum FeishuQRViewState: Equatable {
     case failed(String)
 }
 
-enum QRCodeRenderer {
+public enum QRCodeRenderer {
     private static let ciContext = CIContext(options: nil)
 
-    static func makeQRCodeImage(from content: String, targetSide: CGFloat = 220) -> NSImage? {
+    public static func makeQRCodeImage(from content: String, targetSide: CGFloat = 220) -> NSImage? {
         guard !content.isEmpty else { return nil }
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(content.utf8)
@@ -77,31 +77,31 @@ enum QRCodeRenderer {
 }
 
 @MainActor
-final class SettingsViewModel: ObservableObject {
-    @Published var draft: MindDockSettings
-    @Published var selectedPreset: LLMProviderPreset
-    @Published var showAdvancedLLM: Bool = false
-    @Published var showAdvancedManualChatId: Bool = false
-    @Published var revealLLMKey: Bool = false
-    @Published var revealFeishuSecret: Bool = false
-    @Published var revealWebhookURL: Bool = true
+public final class SettingsViewModel: ObservableObject {
+    @Published public var draft: MindDockSettings
+    @Published public var selectedPreset: LLMProviderPreset
+    @Published public var showAdvancedLLM: Bool = false
+    @Published public var showAdvancedManualChatId: Bool = false
+    @Published public var revealLLMKey: Bool = false
+    @Published public var revealFeishuSecret: Bool = false
+    @Published public var revealWebhookURL: Bool = true
 
-    @Published var onboardingStep: Int = 1
-    @Published var step1FailedOnce: Bool = false
-    @Published var mobileSetupMode: FeishuSetupMode = .qrScan
-    @Published private(set) var qrState: FeishuQRViewState = .idle
-    @Published private(set) var qrCodeImage: NSImage?
+    @Published public var onboardingStep: Int = 1
+    @Published public var step1FailedOnce: Bool = false
+    @Published public var mobileSetupMode: FeishuSetupMode = .qrScan
+    @Published public private(set) var qrState: FeishuQRViewState = .idle
+    @Published public private(set) var qrCodeImage: NSImage?
 
-    @Published private(set) var isBusy: Bool = false
-    @Published private(set) var feedbackMessage: String = "所有密钥仅保存在本机安全目录，绝不上传第三方服务器。"
-    @Published private(set) var feedbackKind: SettingsFeedbackKind = .neutral
+    @Published public private(set) var isBusy: Bool = false
+    @Published public private(set) var feedbackMessage: String = "所有密钥仅保存在本机安全目录，绝不上传第三方服务器。"
+    @Published public private(set) var feedbackKind: SettingsFeedbackKind = .neutral
 
-    let store: MindDockSettingsStore
+    public let store: MindDockSettingsStore
     private let qrRegistrar: FeishuQRBotRegistrar
     private weak var dockViewModel: DockViewModel?
     private var qrPollingTask: Task<Void, Never>?
 
-    init(
+    public init(
         store: MindDockSettingsStore,
         dockViewModel: DockViewModel,
         qrRegistrar: FeishuQRBotRegistrar = FeishuQRBotRegistrar()
@@ -1250,11 +1250,16 @@ struct StatusFeedbackBannerView: View {
 
 // MARK: - 2-Step First-Run Onboarding Wizard View & Window
 
-struct OnboardingWizardView: View {
-    @ObservedObject var viewModel: SettingsViewModel
-    let onFinish: () -> Void
+public struct OnboardingWizardView: View {
+    @ObservedObject public var viewModel: SettingsViewModel
+    public let onFinish: () -> Void
 
-    var body: some View {
+    public init(viewModel: SettingsViewModel, onFinish: @escaping () -> Void = {}) {
+        self.viewModel = viewModel
+        self.onFinish = onFinish
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             wizardHeader
 
@@ -1399,12 +1404,22 @@ struct OnboardingWizardView: View {
 
 // MARK: - Full Settings View & Windows
 
-struct SettingsView: View {
-    @ObservedObject var viewModel: SettingsViewModel
-    let onOpenOnboarding: () -> Void
-    let onClose: () -> Void
+public struct SettingsView: View {
+    @ObservedObject public var viewModel: SettingsViewModel
+    public let onOpenOnboarding: () -> Void
+    public let onClose: () -> Void
 
-    var body: some View {
+    public init(
+        viewModel: SettingsViewModel,
+        onOpenOnboarding: @escaping () -> Void = {},
+        onClose: @escaping () -> Void = {}
+    ) {
+        self.viewModel = viewModel
+        self.onOpenOnboarding = onOpenOnboarding
+        self.onClose = onClose
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerBar
 
@@ -1510,10 +1525,10 @@ struct SettingsView: View {
 }
 
 @MainActor
-final class OnboardingWizardWindow: NSWindow {
-    var onWindowWillClose: (() -> Void)?
+public final class OnboardingWizardWindow: NSWindow {
+    public var onWindowWillClose: (() -> Void)?
 
-    init<Content: View>(rootView: Content) {
+    public init<Content: View>(rootView: Content) {
         let rect = NSRect(x: 0, y: 0, width: 620, height: 550)
         super.init(
             contentRect: rect,
@@ -1532,17 +1547,17 @@ final class OnboardingWizardWindow: NSWindow {
         center()
     }
 
-    override func close() {
+    public override func close() {
         onWindowWillClose?()
         super.close()
     }
 }
 
 @MainActor
-final class SettingsWindow: NSWindow {
-    var onWindowWillClose: (() -> Void)?
+public final class SettingsWindow: NSWindow {
+    public var onWindowWillClose: (() -> Void)?
 
-    init<Content: View>(rootView: Content) {
+    public init<Content: View>(rootView: Content) {
         let rect = NSRect(x: 0, y: 0, width: 620, height: 640)
         super.init(
             contentRect: rect,
@@ -1561,7 +1576,7 @@ final class SettingsWindow: NSWindow {
         center()
     }
 
-    override func close() {
+    public override func close() {
         onWindowWillClose?()
         super.close()
     }

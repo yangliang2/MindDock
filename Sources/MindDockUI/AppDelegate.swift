@@ -8,7 +8,7 @@ final class FocusTriggerModel: ObservableObject {
 }
 
 @MainActor
-final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
+public final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var quickDropMenuItem: NSMenuItem?
     private var toggleDockMenuItem: NSMenuItem?
@@ -25,7 +25,11 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
     private let focusTrigger = FocusTriggerModel()
     private weak var previousExternalApp: NSRunningApplication?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    public override init() {
+        super.init()
+    }
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupApplicationMainMenu()
 
@@ -63,7 +67,7 @@ final class MindDockAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    public func applicationWillTerminate(_ notification: Notification) {
         settingsViewModel?.stopFeishuQRPolling()
         viewModel?.cancelQuickBarSession()
         shiftMonitor?.stop()

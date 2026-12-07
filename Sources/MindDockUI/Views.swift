@@ -2,12 +2,28 @@ import AppKit
 import MindDockCore
 import SwiftUI
 
-struct EdgeDockView: View {
-    @ObservedObject var viewModel: DockViewModel
-    let onOpenQuickDrop: () -> Void
-    let onOpenRecall: () -> Void
-    let onOpenSettings: () -> Void
-    let onHideDock: () -> Void
+public struct EdgeDockView: View {
+    public static let expandedWidth: CGFloat = 336
+
+    @ObservedObject public var viewModel: DockViewModel
+    public let onOpenQuickDrop: () -> Void
+    public let onOpenRecall: () -> Void
+    public let onOpenSettings: () -> Void
+    public let onHideDock: () -> Void
+
+    public init(
+        viewModel: DockViewModel,
+        onOpenQuickDrop: @escaping () -> Void = {},
+        onOpenRecall: @escaping () -> Void = {},
+        onOpenSettings: @escaping () -> Void = {},
+        onHideDock: @escaping () -> Void = {}
+    ) {
+        self.viewModel = viewModel
+        self.onOpenQuickDrop = onOpenQuickDrop
+        self.onOpenRecall = onOpenRecall
+        self.onOpenSettings = onOpenSettings
+        self.onHideDock = onHideDock
+    }
 
     private var accentColor: Color {
         viewModel.snapshot.lane == .work
@@ -15,7 +31,7 @@ struct EdgeDockView: View {
             : Color(red: 0.20, green: 0.83, blue: 0.60)
     }
 
-    var body: some View {
+    public var body: some View {
         if viewModel.isDockCollapsed {
             collapsedEdgePill
         } else {
@@ -82,7 +98,7 @@ struct EdgeDockView: View {
             footerSection
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: Self.expandedWidth, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Color(nsColor: .windowBackgroundColor).opacity(0.95))
@@ -95,7 +111,7 @@ struct EdgeDockView: View {
 
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     ForEach(0..<DockEngine.maxBerths, id: \.self) { index in
                         Circle()
@@ -107,9 +123,8 @@ struct EdgeDockView: View {
                 Text("MindDock")
                     .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
-                    .fixedSize()
 
-                Spacer(minLength: 2)
+                Spacer(minLength: 4)
 
                 if viewModel.hasMobileBridgeConfigured {
                     Button {
@@ -132,7 +147,6 @@ struct EdgeDockView: View {
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .lineLimit(1)
-                    .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
@@ -141,10 +155,9 @@ struct EdgeDockView: View {
                 .help("凭模糊印象从深海打捞过往事项")
 
                 Button(action: onOpenQuickDrop) {
-                    Text("+ 闪投 \(viewModel.quickDropShortcut.displaySymbol)")
+                    Text("+ 闪投")
                         .font(.system(size: 10.5, weight: .medium))
                         .lineLimit(1)
-                        .fixedSize()
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(accentColor.opacity(0.16), in: Capsule())
@@ -324,7 +337,15 @@ struct EdgeDockView: View {
                 .buttonStyle(.plain)
                 .help("切换到\(viewModel.snapshot.lane.opposite.dockTitle)")
 
-                Spacer()
+                Spacer(minLength: 4)
+
+                Text(viewModel.quickDropShortcut.displaySymbol)
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .help("全局闪投快捷键 \(viewModel.quickDropShortcut.displaySymbol)")
+
+                Text("·")
+                    .foregroundStyle(.tertiary)
 
                 Button(action: onOpenRecall) {
                     Text("深海 \(viewModel.snapshot.deepCount) ↗")
@@ -505,15 +526,32 @@ private struct BerthSlotView: View {
         }
     }
 
+    private var hasVeryTallExpandedContent: Bool {
+        let rawLineCount = item.raw.components(separatedBy: .newlines).count
+        return item.raw.count > 220 || rawLineCount > 8
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 6) {
                 if isExpanded {
-                    Text(item.raw)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    if hasVeryTallExpandedContent {
+                        ScrollView {
+                            Text(item.raw)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxHeight: 150)
+                    } else {
+                        Text(item.raw)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                 } else {
                     Text(item.raw)
                         .font(.system(size: 12.5, weight: .medium))
@@ -543,6 +581,7 @@ private struct BerthSlotView: View {
                             Text(prep)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(8)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                         } else {
@@ -587,6 +626,7 @@ private struct BerthSlotView: View {
             HStack(spacing: 5) {
                 Text("泊位 #\(slotNumber)")
                     .font(.system(size: 10))
+                    .lineLimit(1)
                     .foregroundStyle(.tertiary)
 
                 Button(action: copyBerthText) {
@@ -595,6 +635,7 @@ private struct BerthSlotView: View {
                             .font(.system(size: 9))
                         Text(didCopyRecently ? "已拷贝" : "拷贝")
                             .font(.system(size: 9.5))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5)
@@ -609,6 +650,7 @@ private struct BerthSlotView: View {
                 Button(action: onFlipLane) {
                     Text("⇄ 切到\(item.lane.opposite.displayTitle)")
                         .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
@@ -619,6 +661,7 @@ private struct BerthSlotView: View {
                 Button(action: onSinkDeep) {
                     Text("↓ 沉底")
                         .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
@@ -629,6 +672,7 @@ private struct BerthSlotView: View {
                 Button(action: onResolve) {
                     Text("✓ 办结")
                         .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
                         .foregroundStyle(accentColor)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -695,18 +739,30 @@ private struct EmptyBerthSlot: View {
     }
 }
 
-struct QuickDropBarView: View {
-    @ObservedObject var viewModel: DockViewModel
+public struct QuickDropBarView: View {
+    @ObservedObject public var viewModel: DockViewModel
     @FocusState private var isInputFocused: Bool
-    let focusTrigger: Int
-    let onSubmitted: () -> Void
-    let onCancelled: () -> Void
+    public let focusTrigger: Int
+    public let onSubmitted: () -> Void
+    public let onCancelled: () -> Void
+
+    public init(
+        viewModel: DockViewModel,
+        focusTrigger: Int = 0,
+        onSubmitted: @escaping () -> Void = {},
+        onCancelled: @escaping () -> Void = {}
+    ) {
+        self.viewModel = viewModel
+        self.focusTrigger = focusTrigger
+        self.onSubmitted = onSubmitted
+        self.onCancelled = onCancelled
+    }
 
     private var isRecording: Bool {
         viewModel.voiceController.isRecording
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             modeHeaderBar
 

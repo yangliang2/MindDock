@@ -1,4 +1,5 @@
 import AppKit
+import MindDockUI
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared

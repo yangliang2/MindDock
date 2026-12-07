@@ -3,12 +3,12 @@ import Foundation
 import MindDockCore
 import SwiftUI
 
-enum DropLaneChoice: String, CaseIterable, Sendable {
+public enum DropLaneChoice: String, CaseIterable, Sendable {
     case auto
     case work
     case life
 
-    var label: String {
+    public var label: String {
         switch self {
         case .auto: return "自动分道"
         case .work: return "工作"
@@ -17,11 +17,11 @@ enum DropLaneChoice: String, CaseIterable, Sendable {
     }
 }
 
-enum QuickBarMode: String, CaseIterable, Sendable {
+public enum QuickBarMode: String, CaseIterable, Sendable {
     case drop
     case recall
 
-    var label: String {
+    public var label: String {
         switch self {
         case .drop: return "闪投"
         case .recall: return "打捞"
@@ -29,47 +29,52 @@ enum QuickBarMode: String, CaseIterable, Sendable {
     }
 }
 
-struct UndoableSinkRecord: Sendable, Equatable {
-    let sunkItemId: String
-    let promotedItemId: String?
+public struct UndoableSinkRecord: Sendable, Equatable {
+    public let sunkItemId: String
+    public let promotedItemId: String?
+
+    public init(sunkItemId: String, promotedItemId: String?) {
+        self.sunkItemId = sunkItemId
+        self.promotedItemId = promotedItemId
+    }
 }
 
 @MainActor
-final class DockViewModel: ObservableObject {
-    static let dockCollapsedDefaultsKey = "minddock.edgedock.collapsed"
+public final class DockViewModel: ObservableObject {
+    public static let dockCollapsedDefaultsKey = "minddock.edgedock.collapsed"
 
-    let engine: DockEngine
-    let voiceController: VoiceCaptureController
-    let settingsStore: MindDockSettingsStore
+    public let engine: DockEngine
+    public let voiceController: VoiceCaptureController
+    public let settingsStore: MindDockSettingsStore
     private let defaults: UserDefaults
 
-    @Published private(set) var snapshot: DockSnapshot
-    @Published private(set) var queuedItems: [DockItem] = []
-    @Published var isQueueExpanded: Bool = false
-    @Published var isDockCollapsed: Bool
+    @Published public private(set) var snapshot: DockSnapshot
+    @Published public private(set) var queuedItems: [DockItem] = []
+    @Published public var isQueueExpanded: Bool = false
+    @Published public var isDockCollapsed: Bool
 
-    @Published var statusBanner: String?
-    @Published private(set) var lastUndoableAction: UndoableSinkRecord?
-    @Published var draftText: String = ""
-    @Published var dropLaneChoice: DropLaneChoice = .auto
-    @Published private(set) var speechLocale: SpeechLocale
+    @Published public var statusBanner: String?
+    @Published public private(set) var lastUndoableAction: UndoableSinkRecord?
+    @Published public var draftText: String = ""
+    @Published public var dropLaneChoice: DropLaneChoice = .auto
+    @Published public private(set) var speechLocale: SpeechLocale
 
-    @Published private(set) var quickDropShortcut: QuickDropShortcutPreset
-    @Published private(set) var toggleDockShortcut: ToggleDockShortcutPreset
-    @Published var hotKeyReport: HotKeyRegistrationReport
-    @Published var isShortcutConflictBannerDismissed: Bool = false
-    @Published private(set) var hasMobileBridgeConfigured: Bool
+    @Published public private(set) var quickDropShortcut: QuickDropShortcutPreset
+    @Published public private(set) var toggleDockShortcut: ToggleDockShortcutPreset
+    @Published public var hotKeyReport: HotKeyRegistrationReport
+    @Published public var isShortcutConflictBannerDismissed: Bool = false
+    @Published public private(set) var hasMobileBridgeConfigured: Bool
 
-    @Published var quickBarMode: QuickBarMode = .drop
-    @Published var recallQuery: String = ""
-    @Published private(set) var recallResults: [DockItem] = []
-    @Published private(set) var isRecalling: Bool = false
+    @Published public var quickBarMode: QuickBarMode = .drop
+    @Published public var recallQuery: String = ""
+    @Published public private(set) var recallResults: [DockItem] = []
+    @Published public private(set) var isRecalling: Bool = false
 
     private var cancellables = Set<AnyCancellable>()
-    var onStateChanged: (() -> Void)?
-    var onShortcutsChanged: ((QuickDropShortcutPreset, ToggleDockShortcutPreset) -> HotKeyRegistrationReport)?
+    public var onStateChanged: (() -> Void)?
+    public var onShortcutsChanged: ((QuickDropShortcutPreset, ToggleDockShortcutPreset) -> HotKeyRegistrationReport)?
 
-    init(
+    public init(
         engine: DockEngine,
         voiceController: VoiceCaptureController? = nil,
         settingsStore: MindDockSettingsStore = MindDockSettingsStore(),
@@ -111,16 +116,16 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    var canUndoLastAction: Bool {
+    public var canUndoLastAction: Bool {
         lastUndoableAction != nil
     }
 
-    var activeShortcutConflictHint: String? {
+    public var activeShortcutConflictHint: String? {
         guard !isShortcutConflictBannerDismissed else { return nil }
         return hotKeyReport.conflictHintMessage
     }
 
-    var predictedLaneForDraft: Lane {
+    public var predictedLaneForDraft: Lane {
         switch dropLaneChoice {
         case .work:
             return .work
@@ -135,17 +140,17 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func setDockCollapsed(_ collapsed: Bool) {
+    public func setDockCollapsed(_ collapsed: Bool) {
         guard isDockCollapsed != collapsed else { return }
         isDockCollapsed = collapsed
         defaults.set(collapsed, forKey: Self.dockCollapsedDefaultsKey)
     }
 
-    func toggleDockCollapsed() {
+    public func toggleDockCollapsed() {
         setDockCollapsed(!isDockCollapsed)
     }
 
-    func switchQuickDropShortcut(_ preset: QuickDropShortcutPreset) {
+    public func switchQuickDropShortcut(_ preset: QuickDropShortcutPreset) {
         var current = settingsStore.load()
         current.quickDropShortcut = preset
         if preset == .optionD && current.toggleDockShortcut == .optionShiftSpace {
@@ -158,7 +163,7 @@ final class DockViewModel: ObservableObject {
         applySettings(current, customBanner: "✓ 呼出快捷键已切换为 \(preset.displaySymbol)")
     }
 
-    func dismissStatusBanner() {
+    public func dismissStatusBanner() {
         statusBanner = nil
         lastUndoableAction = nil
     }
@@ -173,7 +178,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func refresh() {
+    public func refresh() {
         do {
             try reloadSnapshotAndQueue()
             onStateChanged?()
@@ -182,7 +187,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func setQuickBarMode(_ mode: QuickBarMode) {
+    public func setQuickBarMode(_ mode: QuickBarMode) {
         if mode != .drop {
             stopVoiceCapture()
         }
@@ -192,23 +197,23 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func beginVoiceMicPress() {
+    public func beginVoiceMicPress() {
         voiceController.beginMicPress(currentDraft: draftText) { [weak self] updatedText in
             self?.draftText = updatedText
         }
     }
 
-    func endVoiceMicPress() {
+    public func endVoiceMicPress() {
         voiceController.endMicPress()
     }
 
-    func toggleVoiceCapture() {
+    public func toggleVoiceCapture() {
         voiceController.toggleCapture(currentDraft: draftText) { [weak self] updatedText in
             self?.draftText = updatedText
         }
     }
 
-    func setSpeechLocale(_ locale: SpeechLocale) {
+    public func setSpeechLocale(_ locale: SpeechLocale) {
         guard speechLocale != locale else { return }
         speechLocale = locale
         voiceController.speechLocale = locale
@@ -225,16 +230,16 @@ final class DockViewModel: ObservableObject {
         onStateChanged?()
     }
 
-    func stopVoiceCapture() {
+    public func stopVoiceCapture() {
         voiceController.stopCapture(finalizeWithASRIfNeeded: false)
     }
 
-    func cancelQuickBarSession() {
+    public func cancelQuickBarSession() {
         voiceController.cancelCapture()
     }
 
     @discardableResult
-    func submitDraftDrop() -> Bool {
+    public func submitDraftDrop() -> Bool {
         stopVoiceCapture()
 
         let raw = draftText
@@ -270,7 +275,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func performRecall() async {
+    public func performRecall() async {
         let trimmed = recallQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             recallResults = (try? Array(engine.deepItems().prefix(5))) ?? []
@@ -289,7 +294,7 @@ final class DockViewModel: ObservableObject {
     }
 
     @discardableResult
-    func resurfaceFromRecall(id: String) -> DockItem? {
+    public func resurfaceFromRecall(id: String) -> DockItem? {
         do {
             let item = try engine.resurface(id: id)
             recallResults.removeAll { $0.id == id }
@@ -309,7 +314,7 @@ final class DockViewModel: ObservableObject {
     }
 
     /// Instant local lane selection at the Mac desk — NEVER sends unsolicited outbound phone pushes.
-    func selectLaneAtDesk(_ lane: Lane) {
+    public func selectLaneAtDesk(_ lane: Lane) {
         do {
             _ = try engine.shift(to: lane)
             try reloadSnapshotAndQueue()
@@ -321,7 +326,7 @@ final class DockViewModel: ObservableObject {
     }
 
     /// Full Work ↔ Life transition shift (screen lock/sleep departure, wake arrival, or explicit menu push).
-    func performTransitionShift(to lane: Lane) {
+    public func performTransitionShift(to lane: Lane) {
         do {
             _ = try engine.shift(to: lane)
             lastUndoableAction = nil
@@ -362,15 +367,15 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func handleSystemDeparture() {
+    public func handleSystemDeparture() {
         performTransitionShift(to: .life)
     }
 
-    func handleSystemArrival() {
+    public func handleSystemArrival() {
         performTransitionShift(to: .work)
     }
 
-    func applySettings(_ settings: MindDockSettings, customBanner: String? = nil) {
+    public func applySettings(_ settings: MindDockSettings, customBanner: String? = nil) {
         let shortcutsChanged = (quickDropShortcut != settings.quickDropShortcut)
             || (toggleDockShortcut != settings.toggleDockShortcut)
         speechLocale = settings.speechLocale
@@ -396,11 +401,11 @@ final class DockViewModel: ObservableObject {
         onStateChanged?()
     }
 
-    func testIntelligenceConnection() async throws -> String {
+    public func testIntelligenceConnection() async throws -> String {
         try await engine.testIntelligenceConnection()
     }
 
-    func triggerTestMobilePush() async throws -> MobilePushTestResult {
+    public func triggerTestMobilePush() async throws -> MobilePushTestResult {
         let result = try await engine.testMobilePush()
         lastUndoableAction = nil
         if result.usedSamplePreview {
@@ -412,7 +417,7 @@ final class DockViewModel: ObservableObject {
         return result
     }
 
-    func triggerManualMobileSync() async throws -> MobileSyncReport {
+    public func triggerManualMobileSync() async throws -> MobileSyncReport {
         let report = try await engine.syncMobileBridge()
         try? reloadSnapshotAndQueue()
         lastUndoableAction = nil
@@ -425,7 +430,7 @@ final class DockViewModel: ObservableObject {
         return report
     }
 
-    func syncMobileBridgeInBackground(manual: Bool = false) {
+    public func syncMobileBridgeInBackground(manual: Bool = false) {
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -449,7 +454,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func resolve(id: String) {
+    public func resolve(id: String) {
         do {
             let result = try engine.resolveBerth(id: id)
             try reloadSnapshotAndQueue()
@@ -469,7 +474,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func promoteQueuedItem(id: String) {
+    public func promoteQueuedItem(id: String) {
         do {
             let promoted = try engine.promoteQueuedItem(id: id)
             lastUndoableAction = nil
@@ -482,7 +487,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func undoLastAction() {
+    public func undoLastAction() {
         guard let undoRecord = lastUndoableAction else { return }
         lastUndoableAction = nil
         do {
@@ -502,7 +507,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func flipLane(id: String) {
+    public func flipLane(id: String) {
         do {
             let updated = try engine.reclassify(id: id, to: .flipLane)
             lastUndoableAction = nil
@@ -516,7 +521,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func sinkToDeep(id: String) {
+    public func sinkToDeep(id: String) {
         do {
             let result = try engine.resolveBerth(id: id)
             try reloadSnapshotAndQueue()
@@ -536,7 +541,7 @@ final class DockViewModel: ObservableObject {
         }
     }
 
-    func cycleDropLaneChoice() {
+    public func cycleDropLaneChoice() {
         let all = DropLaneChoice.allCases
         if let idx = all.firstIndex(of: dropLaneChoice) {
             dropLaneChoice = all[(idx + 1) % all.count]

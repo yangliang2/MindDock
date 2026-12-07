@@ -1,6 +1,8 @@
+import AppKit
 import AVFoundation
 import Foundation
 import MindDockCore
+import MindDockUI
 
 struct TestFailure: Error, CustomStringConvertible {
     let description: String
@@ -2970,6 +2972,267 @@ let allTests: [TestCase] = [
         try expectEqual(SecretInputSanitizer.sanitizePastedSecret("  sk-abcd1234efgh5678\n "), "sk-abcd1234efgh5678")
         try expectEqual(SecretInputSanitizer.sanitizePastedSecret("   \n  "), nil)
         try expectEqual(SecretInputSanitizer.maskedPreview("sk-abcd1234efgh5678"), "sk-a••••••5678")
+    },
+    TestCase(name: "edgedock_and_quickdrop_panels_sync_intrinsic_fitting_size_with_zero_clipping_and_snap_pill") {
+        try withTempDatabasePath { dbPath in
+            try MainActor.assumeIsolated {
+                _ = NSApplication.shared
+
+                @MainActor
+                func pumpRunLoop(_ duration: TimeInterval = 0.08) {
+                    let deadline = Date(timeIntervalSinceNow: duration)
+                    while Date() < deadline {
+                        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+                    }
+                }
+
+                let suiteName = "MindDockPanelSizingTests-\(UUID().uuidString)"
+                let isolatedDefaults = try expectUnwrap(
+                    UserDefaults(suiteName: suiteName),
+                    "Expected isolated UserDefaults suite"
+                )
+                defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+
+                let tempConfigDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("MindDockPanelConfig-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: tempConfigDir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: tempConfigDir) }
+
+                var initialSettings = MindDockSettings()
+                initialSettings.feishuWebhookURL = "https://open.feishu.cn/open-apis/bot/v2/hook/panel-sizing-test"
+                initialSettings.quickDropShortcut = .optionSpace
+                initialSettings.toggleDockShortcut = .optionShiftSpace
+                initialSettings.onboardingCompleted = true
+
+                let settingsStore = MindDockSettingsStore(
+                    configJSONURL: tempConfigDir.appendingPathComponent("config.json"),
+                    primaryDotEnvURL: tempConfigDir.appendingPathComponent(".env"),
+                    environment: [:],
+                    defaults: nil
+                )
+                try settingsStore.save(initialSettings)
+
+                let engine = try DockEngine(databasePath: dbPath, settings: initialSettings)
+                _ = try engine.drop("排查边缘停靠台左右裁切与面板尺寸同步问题", lane: .work)
+                let deepA = try engine.drop("深海历史事项一：支付网关超时告警阈值", lane: .work)
+                let deepB = try engine.drop("深海历史事项二：周末续保材料清单", lane: .life)
+                _ = try engine.resolveBerth(id: deepA.id)
+                _ = try engine.resolveBerth(id: deepB.id)
+
+                let vm = try DockViewModel(
+                    engine: engine,
+                    settingsStore: settingsStore,
+                    initialSettings: initialSettings,
+                    defaults: isolatedDefaults
+                )
+                vm.hotKeyReport = HotKeyRegistrationReport(
+                    quickDropShortcut: .optionSpace,
+                    toggleDockShortcut: .optionShiftSpace,
+                    quickDropStatus: 0,
+                    toggleDockStatus: 0,
+                    runningBundleIDs: ["com.openai.chat"]
+                )
+
+                try expectEqual(vm.hasMobileBridgeConfigured, true)
+                try expectTrue(vm.activeShortcutConflictHint != nil, "Expected ChatGPT shortcut conflict banner active")
+
+                @MainActor
+                func renderBitmap(of view: NSView, snapshotName: String? = nil) throws -> NSBitmapImageRep {
+                    view.layoutSubtreeIfNeeded()
+                    let bounds = view.bounds
+                    try expectTrue(bounds.width >= 20 && bounds.height >= 20, "Invalid view bounds \(bounds)")
+                    let rep = try expectUnwrap(
+                        view.bitmapImageRepForCachingDisplay(in: bounds),
+                        "Expected bitmapImageRepForCachingDisplay for \(bounds)"
+                    )
+                    view.cacheDisplay(in: bounds, to: rep)
+                    if let snapshotName,
+                       let snapDir = ProcessInfo.processInfo.environment["MINDDOCK_SNAPSHOT_DIR"],
+                       !snapDir.isEmpty,
+                       let pngData = rep.representation(using: .png, properties: [:]) {
+                        let dirURL = URL(fileURLWithPath: snapDir, isDirectory: true)
+                        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                        try? pngData.write(to: dirURL.appendingPathComponent("\(snapshotName).png"))
+                    }
+                    return rep
+                }
+
+                @MainActor
+                func assertCleanHorizontalPaddingBands(_ rep: NSBitmapImageRep, insetPadding: CGFloat = 14) throws {
+                    let scaleX = CGFloat(rep.pixelsWide) / max(1, rep.size.width)
+                    let scaleY = CGFloat(rep.pixelsHigh) / max(1, rep.size.height)
+                    let sampleLeftX = Int(round(6.0 * scaleX))
+                    let sampleRightX = rep.pixelsWide - 1 - Int(round(6.0 * scaleX))
+                    let minScanY = Int(round(20.0 * scaleY))
+                    let maxScanY = rep.pixelsHigh - Int(round(20.0 * scaleY))
+                    guard maxScanY > minScanY,
+                          let baseLeft = rep.colorAt(x: sampleLeftX, y: (minScanY + maxScanY) / 2)?.usingColorSpace(.deviceRGB),
+                          let baseRight = rep.colorAt(x: sampleRightX, y: (minScanY + maxScanY) / 2)?.usingColorSpace(.deviceRGB) else {
+                        return
+                    }
+                    for py in stride(from: minScanY, to: maxScanY, by: max(1, Int(scaleY))) {
+                        if let cL = rep.colorAt(x: sampleLeftX, y: py)?.usingColorSpace(.deviceRGB) {
+                            let deltaL = abs(cL.redComponent - baseLeft.redComponent)
+                                + abs(cL.greenComponent - baseLeft.greenComponent)
+                                + abs(cL.blueComponent - baseLeft.blueComponent)
+                            try expectTrue(
+                                deltaL < 0.08,
+                                "Left horizontal padding band polluted at y=\(py) (delta=\(deltaL)) — child content overflowed \(insetPadding)pt margin!"
+                            )
+                        }
+                        if let cR = rep.colorAt(x: sampleRightX, y: py)?.usingColorSpace(.deviceRGB) {
+                            let deltaR = abs(cR.redComponent - baseRight.redComponent)
+                                + abs(cR.greenComponent - baseRight.greenComponent)
+                                + abs(cR.blueComponent - baseRight.blueComponent)
+                            try expectTrue(
+                                deltaR < 0.08,
+                                "Right horizontal padding band polluted at y=\(py) (delta=\(deltaR)) — child content overflowed \(insetPadding)pt margin!"
+                            )
+                        }
+                    }
+                }
+
+                // 1. Expanded EdgeDockPanel with 1 docked item + mobile sync icon + conflict banner
+                let edgeView = EdgeDockView(viewModel: vm)
+                let edgePanel = EdgeDockPanel(rootView: edgeView, defaults: isolatedDefaults)
+                defer { edgePanel.orderOut(nil) }
+
+                pumpRunLoop(0.08)
+                let contentView = try expectUnwrap(edgePanel.contentView, "EdgeDockPanel must have contentView")
+                contentView.layoutSubtreeIfNeeded()
+                let initialFitting = contentView.fittingSize
+
+                try expectTrue(
+                    abs(edgePanel.frame.width - EdgeDockView.expandedWidth) <= 0.5,
+                    "Expected EdgeDockPanel width (\(edgePanel.frame.width)) == \(EdgeDockView.expandedWidth)"
+                )
+                try expectTrue(
+                    initialFitting.width <= edgePanel.frame.width + 0.5,
+                    "Horizontal clipping detected: fittingSize.width (\(initialFitting.width)) > panel.frame.width (\(edgePanel.frame.width))"
+                )
+                try expectTrue(
+                    abs(edgePanel.frame.width - initialFitting.width) <= 1.5,
+                    "Expected panel.frame.width (\(edgePanel.frame.width)) to match fittingSize.width (\(initialFitting.width))"
+                )
+                try expectTrue(
+                    abs(edgePanel.frame.height - initialFitting.height) <= 1.5,
+                    "Expected panel.frame.height (\(edgePanel.frame.height)) to match fittingSize.height (\(initialFitting.height)) with no 500pt ghost hitbox"
+                )
+                let expandedRep = try renderBitmap(of: contentView, snapshotName: "edgedock-expanded")
+                try assertCleanHorizontalPaddingBands(expandedRep)
+
+                // 2. Collapse EdgeDock -> compact edge pill & snap to right screen edge
+                vm.setDockCollapsed(true)
+                pumpRunLoop(0.08)
+                contentView.layoutSubtreeIfNeeded()
+                let pillFitting = contentView.fittingSize
+
+                try expectTrue(
+                    edgePanel.frame.width < 160 && edgePanel.frame.height < 60,
+                    "Collapsed pill frame should shrink to capsule size, got \(edgePanel.frame.size)"
+                )
+                try expectTrue(
+                    abs(edgePanel.frame.width - pillFitting.width) <= 1.5
+                        && abs(edgePanel.frame.height - pillFitting.height) <= 1.5,
+                    "Collapsed pill frame (\(edgePanel.frame.size)) must match pill fittingSize (\(pillFitting))"
+                )
+                if let screen = edgePanel.screen ?? NSScreen.main ?? NSScreen.screens.first {
+                    let expectedPillMaxX = screen.visibleFrame.maxX - 10
+                    try expectTrue(
+                        abs(edgePanel.frame.maxX - expectedPillMaxX) <= 2.0,
+                        "Collapsed pill maxX (\(edgePanel.frame.maxX)) must snap to right screen edge (\(expectedPillMaxX))"
+                    )
+                }
+                _ = try renderBitmap(of: contentView, snapshotName: "edgedock-pill")
+
+                // 3. Expand EdgeDock back -> full width & exact fitting height
+                vm.setDockCollapsed(false)
+                pumpRunLoop(0.08)
+                contentView.layoutSubtreeIfNeeded()
+                let reexpandedFitting = contentView.fittingSize
+
+                try expectTrue(
+                    abs(edgePanel.frame.width - EdgeDockView.expandedWidth) <= 0.5,
+                    "Re-expanded EdgeDock width should be \(EdgeDockView.expandedWidth), got \(edgePanel.frame.width)"
+                )
+                try expectTrue(
+                    abs(edgePanel.frame.width - reexpandedFitting.width) <= 1.5
+                        && abs(edgePanel.frame.height - reexpandedFitting.height) <= 1.5,
+                    "Re-expanded frame (\(edgePanel.frame.size)) must match fittingSize (\(reexpandedFitting))"
+                )
+
+                // 4. Drop 3 more items so queuedCount > 0 and expand off-stage queue -> dynamic height growth preserving maxY
+                let frameBeforeQueue = edgePanel.frame
+                _ = try engine.drop("工位泊位二：完善回归测试", lane: .work)
+                _ = try engine.drop("工位泊位三：核对窗口锚点计算", lane: .work)
+                _ = try engine.drop("候补队列首项：检查多显示器边界夹紧", lane: .work)
+                vm.refresh()
+                vm.isQueueExpanded = true
+                pumpRunLoop(0.08)
+                contentView.layoutSubtreeIfNeeded()
+                let queueExpandedFitting = contentView.fittingSize
+
+                try expectTrue(vm.snapshot.queuedCount > 0, "Expected queuedCount > 0")
+                try expectTrue(
+                    edgePanel.frame.height > frameBeforeQueue.height + 20,
+                    "Expected EdgeDockPanel height (\(edgePanel.frame.height)) to grow when queue expands from \(frameBeforeQueue.height)"
+                )
+                try expectTrue(
+                    abs(edgePanel.frame.height - queueExpandedFitting.height) <= 1.5,
+                    "Queue-expanded panel height (\(edgePanel.frame.height)) must match fittingSize.height (\(queueExpandedFitting.height))"
+                )
+                if let screen = edgePanel.screen ?? NSScreen.main ?? NSScreen.screens.first {
+                    let unclampedY = frameBeforeQueue.maxY - edgePanel.frame.height
+                    if unclampedY >= screen.visibleFrame.minY + 12 {
+                        try expectTrue(
+                            abs(edgePanel.frame.maxY - frameBeforeQueue.maxY) <= 2.0,
+                            "EdgeDock top anchor maxY should stay fixed (\(edgePanel.frame.maxY) vs \(frameBeforeQueue.maxY))"
+                        )
+                    }
+                }
+                let queueRep = try renderBitmap(of: contentView, snapshotName: "edgedock-queue")
+                try assertCleanHorizontalPaddingBands(queueRep)
+
+                // 5. QuickDropPanel in .drop mode -> .recall mode dynamic sizing & top-edge anchor
+                vm.setQuickBarMode(.drop)
+                let quickView = QuickDropBarView(viewModel: vm, focusTrigger: 0)
+                let quickPanel = QuickDropPanel(rootView: quickView)
+                defer { quickPanel.orderOut(nil) }
+
+                pumpRunLoop(0.08)
+                let quickContentView = try expectUnwrap(quickPanel.contentView, "QuickDropPanel must have contentView")
+                quickContentView.layoutSubtreeIfNeeded()
+                let dropFitting = quickContentView.fittingSize
+
+                try expectTrue(
+                    abs(quickPanel.frame.height - dropFitting.height) <= 1.5,
+                    "QuickDropPanel .drop frame.height (\(quickPanel.frame.height)) must match fittingSize.height (\(dropFitting.height))"
+                )
+                let dropRep = try renderBitmap(of: quickContentView, snapshotName: "quickdrop-drop")
+                try assertCleanHorizontalPaddingBands(dropRep, insetPadding: 16)
+
+                let dropMaxY = quickPanel.frame.maxY
+                vm.setQuickBarMode(.recall)
+                pumpRunLoop(0.08)
+                quickContentView.layoutSubtreeIfNeeded()
+                let recallFitting = quickContentView.fittingSize
+
+                try expectTrue(
+                    quickPanel.frame.height > 175,
+                    "QuickDropPanel .recall frame.height (\(quickPanel.frame.height)) must expand > 175pt to show Recall results"
+                )
+                try expectTrue(
+                    abs(quickPanel.frame.height - recallFitting.height) <= 1.5,
+                    "QuickDropPanel .recall frame.height (\(quickPanel.frame.height)) must match fittingSize.height (\(recallFitting.height))"
+                )
+                try expectTrue(
+                    abs(quickPanel.frame.maxY - dropMaxY) <= 2.0,
+                    "QuickDropPanel top anchor maxY must stay fixed across .drop -> .recall (\(quickPanel.frame.maxY) vs \(dropMaxY))"
+                )
+                let recallRep = try renderBitmap(of: quickContentView, snapshotName: "quickdrop-recall")
+                try assertCleanHorizontalPaddingBands(recallRep, insetPadding: 16)
+            }
+        }
     }
 ]
 
